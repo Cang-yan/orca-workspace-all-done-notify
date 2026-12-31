@@ -9,6 +9,9 @@ struct IncomingCommand: Decodable {
     let id: String?
     let groupId: String?
     let title: String?
+    let headline: String?
+    let titleContext: String?
+    let fullTitle: String?
     let subtitle: String?
     let body: String?
     let position: String?
@@ -221,6 +224,7 @@ final class BannerCardView: NSView {
     private let accentBar = NSView()
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
+    private let contextLabel = NSTextField(labelWithString: "")
     private let stackBadge = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let bodyLabel = NSTextField(wrappingLabelWithString: "")
@@ -277,6 +281,12 @@ final class BannerCardView: NSView {
         titleLabel.cell?.isScrollable = false
         titleLabel.cell?.truncatesLastVisibleLine = true
         glassView.addSubview(titleLabel)
+
+        contextLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        contextLabel.textColor = .secondaryLabelColor
+        contextLabel.lineBreakMode = .byTruncatingMiddle
+        contextLabel.maximumNumberOfLines = 1
+        glassView.addSubview(contextLabel)
 
         stackBadge.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
         stackBadge.alignment = .center
@@ -361,6 +371,14 @@ final class BannerCardView: NSView {
         onRightClick?()
     }
 
+    // Only the glass edge should peek out. Otherwise a bottom stack exposes
+    // fragments of the older titles and buttons above the front card.
+    func setPeeking(_ peeking: Bool) {
+        for view in [iconView, titleLabel, contextLabel, stackBadge, subtitleLabel, bodyLabel, closeButton] {
+            view.alphaValue = peeking ? 0 : 1
+        }
+    }
+
     func setCollapsedBadge(_ text: String?) {
         let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if badgeText == trimmed { return }
@@ -372,6 +390,8 @@ final class BannerCardView: NSView {
 
     func configure(
         title: String,
+        titleContext: String?,
+        fullTitle: String?,
         subtitle: String?,
         body: String?,
         accent: String?,
@@ -380,7 +400,12 @@ final class BannerCardView: NSView {
         isAttention = (accent == "attention")
         updateAppearanceColors()
 
+        // The card owns hit testing, including over its labels.
+        toolTip = fullTitle ?? title
+        setAccessibilityLabel(fullTitle ?? title)
         titleLabel.stringValue = title
+        contextLabel.stringValue = titleContext ?? ""
+        contextLabel.isHidden = contextLabel.stringValue.isEmpty
         storedSubtitle = subtitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         subtitleLabel.stringValue = storedSubtitle
         subtitleLabel.isHidden = storedSubtitle.isEmpty
@@ -435,6 +460,7 @@ final class BannerCardView: NSView {
         }
 
         var contentHeight = titleHeight
+        if !contextLabel.isHidden { contentHeight += 18 }
         if subtitleHeight > 0 { contentHeight += 3 + subtitleHeight }
         if bodyHeight > 0 { contentHeight += 5 + bodyHeight }
 
@@ -487,6 +513,10 @@ final class BannerCardView: NSView {
         var cursorY = height - Self.verticalPadding - titleHeight
         titleLabel.frame = NSRect(x: textX, y: cursorY, width: titleMaxWidth, height: titleHeight)
 
+        if !contextLabel.isHidden {
+            cursorY -= 18
+            contextLabel.frame = NSRect(x: textX, y: cursorY, width: textMaxWidth, height: 15)
+        }
         if subtitleHeight > 0 {
             cursorY -= (3 + subtitleHeight)
             subtitleLabel.frame = NSRect(x: textX, y: cursorY, width: textMaxWidth, height: subtitleHeight)
@@ -676,6 +706,8 @@ final class CornerStack {
         id: String,
         groupId: String?,
         title: String,
+        titleContext: String?,
+        fullTitle: String?,
         subtitle: String?,
         body: String?,
         accent: String?,
@@ -704,6 +736,8 @@ final class CornerStack {
             }
             existing.height = existing.cardView.configure(
                 title: title,
+                titleContext: titleContext,
+                fullTitle: fullTitle,
                 subtitle: subtitle,
                 body: body,
                 accent: accent,
@@ -729,6 +763,8 @@ final class CornerStack {
         let cardView = BannerCardView(frame: NSRect(x: shadowPadX, y: shadowPadY, width: BannerCardView.cardWidth, height: 80))
         let height = cardView.configure(
             title: title,
+            titleContext: titleContext,
+            fullTitle: fullTitle,
             subtitle: subtitle,
             body: body,
             accent: accent,
@@ -994,6 +1030,7 @@ final class CornerStack {
         if showExpanded {
             showToolbar = true
             for item in entries {
+                item.cardView.setPeeking(false)
                 item.cardView.setCollapsedBadge(nil)
                 item.height = item.cardView.measureHeight(forWidth: BannerCardView.cardWidth)
             }
@@ -1004,7 +1041,7 @@ final class CornerStack {
             var usedH: CGFloat = StackToolbarView.barHeight + stackSpacing
             for item in visibleEntries {
                 let nextH = usedH + item.height + (fitted.isEmpty ? 0 : stackSpacing)
-                if !fitted.isEmpty && fitted.count >= 2 && nextH > maxContentHeight {
+                if !fitted.isEmpty && nextH > maxContentHeight {
                     break
                 }
                 fitted.append(item)
@@ -1064,6 +1101,7 @@ final class CornerStack {
                 : (panelHeight - shadowPadY - front.height)
 
             for (idx, item) in entries.enumerated() {
+                item.cardView.setPeeking(idx > 0)
                 if idx == 0 {
                     cardFrames[item.id] = NSRect(
                         x: shadowPadX,
@@ -1291,7 +1329,9 @@ final class BannerManager {
         targetStack.upsert(
             id: id,
             groupId: groupId,
-            title: displayTitle,
+            title: cmd.headline ?? displayTitle,
+            titleContext: cmd.titleContext,
+            fullTitle: cmd.fullTitle,
             subtitle: cmd.subtitle,
             body: cmd.body,
             accent: cmd.accent,

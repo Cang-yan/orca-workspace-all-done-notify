@@ -1549,6 +1549,17 @@ test('macOS overlay manager sends JSON commands and routes click events back to 
     assert.equal(sentPayload.clearAllLabel, '清空全部')
     assert.equal(sentPayload.moreLabelTemplate, '+{n} 条')
     assert.equal(sentPayload.title, 'Fix login · my-app / main')
+    const longTitle = {
+      title: 'Search… · Atlas / preview · [Build]',
+      headline: 'Search'.repeat(12),
+      titleContext: 'Atlas / preview · [Build]',
+      fullTitle: '[Build] ' + 'Search'.repeat(30) + ' · Atlas / preview'
+    }
+    await manager.send({ ...longTitle, position: 'bottom-right' })
+    const stacked = JSON.parse(written[1])
+    assert.equal(stacked.position, 'bottom-right')
+    for (const field of Object.keys(longTitle)) assert.equal(stacked[field], longTitle[field])
+
     assert.ok(typeof sentPayload.id === 'string' && sentPayload.id.length > 0)
 
     fakeChild.stdout.write(`${JSON.stringify({ type: 'click', id: sentPayload.id })}\n`)

@@ -326,6 +326,9 @@ export function createMacOverlayManager(options = {}) {
 
   async function send({
     title,
+    headline,
+    titleContext,
+    fullTitle,
     subtitle,
     body,
     groupId,
@@ -348,6 +351,9 @@ export function createMacOverlayManager(options = {}) {
       id,
       groupId: groupId ? String(groupId) : undefined,
       title: String(title ?? ''),
+      headline,
+      titleContext,
+      fullTitle,
       subtitle: subtitle ? String(subtitle) : undefined,
       body: body ? String(body) : undefined,
       position: normalizeOverlayPosition(position),

@@ -182,6 +182,9 @@ export function createDesktopNotifier(options = {}) {
 
   async function send({
     title,
+    headline,
+    titleContext,
+    fullTitle,
     subtitle,
     body,
     groupId,
@@ -203,6 +206,9 @@ export function createDesktopNotifier(options = {}) {
       try {
         return await overlayManager.send({
           title,
+          headline,
+          titleContext,
+          fullTitle,
           subtitle,
           body,
           groupId,

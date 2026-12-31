@@ -206,3 +206,22 @@ test('a removed WSL host stays offline until rediscovery and resumes without rep
   assert.equal(c.getSnapshot().hosts[1].online, true)
   assert.equal(alerts.length, 1)
 })
+
+test('long remote titles keep the full session in history and workspace context in alerts', async t => {
+  const { rows, alerts, c, poll } = await harness(t, { overlayPosition: 'bottom-right' })
+  const title = '修复搜索结果'.repeat(25) + 'SearchResultsComponent'.repeat(10)
+  rows.set(guest.id, [agent('waiting', 'tab:one', { title })])
+  await poll()
+  rows.set(guest.id, [agent('done', 'tab:one', { title })])
+  await poll()
+  assert.equal(alerts.length, 2)
+  assert.match(alerts[0].title, /Needs input/)
+  for (const alert of alerts) {
+    assert.match(alert.headline, /^修复搜索/)
+    assert.match(alert.titleContext, /App \/ Demo.*Guest/)
+    assert.ok(alert.fullTitle.includes(title))
+    assert.equal(alert.overlayPosition, 'bottom-right')
+    assert.equal(alert.focusTarget.environment, guest.id)
+  }
+  assert.deepEqual(c.getSnapshot().history.map(item => item.fullTitle), alerts.map(a => a.fullTitle).reverse())
+})

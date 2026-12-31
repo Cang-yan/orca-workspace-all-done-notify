@@ -739,13 +739,13 @@ export function applyRichSummaryToNotification({
 
   if (scope === 'tab') {
     if (effectiveTabTitle && wsLabel && effectiveTabTitle !== wsLabel) {
-      title = `${effectiveTabTitle} · ${wsLabel}`.slice(0, 120)
+      title = `${effectiveTabTitle} · ${wsLabel}`
     } else if (agentLabel && wsLabel) {
-      title = `${agentLabel} · ${wsLabel}`.slice(0, 120)
+      title = `${agentLabel} · ${wsLabel}`
     } else if (effectiveTabTitle) {
-      title = effectiveTabTitle.slice(0, 120)
+      title = effectiveTabTitle
     } else if (wsLabel) {
-      title = wsLabel.slice(0, 120)
+      title = wsLabel
     }
     const statusLine = isZh
       ? paneCount > 1
@@ -768,7 +768,7 @@ export function applyRichSummaryToNotification({
   }
 
   return {
-    title: title.slice(0, 120),
+    title,
     subtitle,
     body: body.slice(0, 240)
   }

@@ -212,7 +212,7 @@ export function formatAllDoneMessage({
       if (counts.interrupted > 0) {
         parts.push(`${counts.interrupted} 个已中断`)
       }
-      return { title: title.slice(0, 120), body: parts.join(' · ') }
+      return { title, body: parts.join(' · ') }
     }
     const parts = [
       agentCount === 1
@@ -225,7 +225,7 @@ export function formatAllDoneMessage({
     if (counts.interrupted > 0) {
       parts.push(`${counts.interrupted} stopped`)
     }
-    return { title: title.slice(0, 120), body: parts.join(' · ') }
+    return { title, body: parts.join(' · ') }
   }
 
   if (scope === 'global') {
@@ -272,7 +272,7 @@ export function formatAllDoneMessage({
     if (counts.interrupted > 0) {
       parts.push(`${counts.interrupted} 个已中断`)
     }
-    return { title: title.slice(0, 120), body: parts.join(' · ') }
+    return { title, body: parts.join(' · ') }
   }
   const parts = [
     agentCount === 1
@@ -285,7 +285,7 @@ export function formatAllDoneMessage({
   if (counts.interrupted > 0) {
     parts.push(`${counts.interrupted} stopped`)
   }
-  return { title: title.slice(0, 120), body: parts.join(' · ') }
+  return { title, body: parts.join(' · ') }
 }
 
 export function formatAttentionMessage({
@@ -299,13 +299,13 @@ export function formatAttentionMessage({
   if (isZh) {
     const action = state === 'blocked' ? '等待授权或处理' : '等待你的回复'
     return {
-      title: (paneTitle ? `${paneTitle} · 需要你处理` : `需要你处理 · ${label}`).slice(0, 120),
+      title: paneTitle ? `${paneTitle} · 需要你处理` : `需要你处理 · ${label}`,
       body: paneTitle ? `${label} · 正在${action}` : `${subject} 正在${action}`
     }
   }
   const action = state === 'blocked' ? 'is blocked and needs approval' : 'is waiting for input'
   return {
-    title: (paneTitle ? `${paneTitle} · Needs input` : `Needs input · ${label}`).slice(0, 120),
+    title: paneTitle ? `${paneTitle} · Needs input` : `Needs input · ${label}`,
     body: paneTitle ? `${label} · ${action}` : `${subject} ${action}`
   }
 }

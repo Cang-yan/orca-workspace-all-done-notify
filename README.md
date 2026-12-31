@@ -21,7 +21,7 @@ Tested with Orca 1.4.326. Pair the server in Orca first. Run the plugin on the M
 
     orca plugin install Cang-yan/orca-workspace-all-done-notify --ref Cang-yan/feat-workspace-all-done --json
 
-Open the sidebar panel to see each host and its tracked workspaces. Local changes use Orca events. Every 15 seconds the worker discovers paired environments and relayed WSL distributions with `orca host list --include-wsl --json`. Every 3 seconds it samples each remote independently with `agent list` and `worktree ps` using its explicit `--environment` ID. No server names or credentials need to be configured. Remote summaries can appear on the Mac lock screen.
+Open the sidebar panel to see each host and its tracked workspaces. Hover over a shortened title in the panel or a floating card to see the full title. Local changes use Orca events. Every 15 seconds the worker discovers paired environments and relayed WSL distributions with `orca host list --include-wsl --json`. Every 3 seconds it samples each remote independently with `agent list` and `worktree ps` using its explicit `--environment` ID. No server names or credentials need to be configured. Remote summaries can appear on the Mac lock screen.
 
 - Existing completed turns are silent on first observation. Short turns between polls may be missed. Waiting and approval alerts use the same debounce and manual-only settings as local alerts. Remote filtering uses Orca metadata, without access to the remote process table.
 - Offline hosts retain their last known state. Global completion waits for every known host to respond. Tab and workspace completion only wait for their own host. Restart the worker after permanently unpairing a host to discard its last snapshot.

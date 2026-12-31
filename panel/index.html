@@ -25,6 +25,7 @@
       body {
         margin: 0;
         padding: 12px;
+        overflow-wrap: anywhere;
         font-family: var(--orca-font-sans, system-ui, -apple-system, sans-serif);
         font-size: 12px;
         line-height: 1.45;
@@ -56,6 +57,8 @@
       }
       .btn {
         appearance: none;
+        max-width: 100%;
+        flex: none;
         border: 1px solid var(--orca-border, rgba(148, 163, 184, 0.24));
         background: var(--orca-secondary, rgba(148, 163, 184, 0.1));
         color: var(--orca-foreground, inherit);
@@ -130,9 +133,6 @@
         gap: 6px;
         font-weight: 600;
         min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
       }
       .dot {
         width: 8px;
@@ -179,11 +179,25 @@
         font-size: 11px;
         color: var(--orca-muted-foreground, #9ca3af);
       }
-      .pane-title {
-        overflow: hidden;
-        text-overflow: ellipsis;
+      .pane-state, .badge, .history-meta time {
+        flex: none;
         white-space: nowrap;
       }
+      .pane-title, .ws-title, .history-title, .context {
+        min-width: 0;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+      }
+      .context {
+        color: var(--orca-muted-foreground, #9ca3af);
+        font-size: 10px;
+        margin-top: 2px;
+      }
+      .section-title { gap: 6px; }
+      .history-body { white-space: pre-line; }
       .empty {
         text-align: center;
         padding: 16px 8px;
@@ -366,8 +380,8 @@
                     const pState = t.states[p.state] || p.state
                     const pName = p.title || p.agent || p.paneKey
                     return `<div class="pane-row">
-                      <span class="pane-title">${escapeHtml(pName)}</span>
-                      <span>${escapeHtml(pState)}</span>
+                      <span class="pane-title" title="${escapeHtml(pName)}">${escapeHtml(pName)}</span>
+                      <span class="pane-state">${escapeHtml(pState)}</span>
                     </div>`
                   })
                   .join('')
@@ -375,10 +389,11 @@
                   <div class="card-top">
                     <div class="ws-name">
                       <span class="dot dot-${escapeHtml(ws.aggregateState)}"></span>
-                      <span>${escapeHtml(ws.hostName + ' · ' + ws.name)}</span>
+                      <span class="ws-title" title="${escapeHtml(ws.name)}">${escapeHtml(ws.displayName || ws.name)}</span>
                     </div>
-                    <span class="badge">${escapeHtml(ws.offline ? offline : stateLabel)}</span>
+                    <span class="badge">${escapeHtml(stateLabel)}</span>
                   </div>
+                  <div class="context" title="${escapeHtml(ws.hostName)}">${ws.offline ? escapeHtml(offline) + ' · ' : ''}${escapeHtml(ws.hostName)}</div>
                   ${panesHtml ? `<div class="pane-list">${panesHtml}</div>` : ''}
                 </div>`
               })
@@ -394,12 +409,13 @@
                   ? ` class="history-row clickable" data-focus-ws="${escapeHtml(item.workspaceId || '')}" data-focus-term="${escapeHtml(item.terminalId || '')}"`
                   : ' class="history-row"'
                 return `<div${attrs}>
-                  <div><strong>${escapeHtml(item.title)}</strong></div>
+                  <strong class="history-title" title="${escapeHtml(item.fullTitle || item.title)}">${escapeHtml(item.headline || item.title)}</strong>
+                  ${item.titleContext ? '<div class="context" title="' + escapeHtml(item.fullTitle) + '">' + escapeHtml(item.titleContext) + '</div>' : ''}
                   ${item.subtitle ? `<div style="color:var(--orca-muted-foreground,#9ca3af);font-size:10px">${escapeHtml(item.subtitle)}</div>` : ''}
-                  <div style="white-space:pre-line">${escapeHtml(item.body || '')}</div>
+                  <div class="history-body">${escapeHtml(item.body || '')}</div>
                   <div class="history-meta">
                     <span>${escapeHtml(statusLabel)}</span>
-                    <span>${escapeHtml(formatTime(item.timestamp))}</span>
+                    <time>${escapeHtml(formatTime(item.timestamp))}</time>
                   </div>
                 </div>`
               })

@@ -1,5 +1,6 @@
 import { execFile as execFileCallback } from 'node:child_process'
 import { promisify } from 'node:util'
+import { compactWorkspace, notificationTitle } from './titles.mjs'
 import { createRemoteMonitor, isRemote } from './remote.mjs'
 import { createDesktopNotifier } from './notifier.mjs'
 import { applyRichSummaryToNotification, fetchRichAgentContext } from './summary.mjs'
@@ -208,6 +209,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
     for (const ws of snapshot.workspaces) {
       const host = remote.owner(ws.id)
       ws.hostName = host?.name ?? localLabel()
+      ws.displayName = compactWorkspace(ws.name)
       ws.offline = Boolean(host && !host.online)
     }
     return snapshot
@@ -756,9 +758,10 @@ export function createAllDoneNotifyController(orca, options = {}) {
     suppressStatus = 'suppressed-focused'
   }) {
     const host = remote.owner(workspaceId)
-    if (workspaceId && (host || remote.hosts.size)) {
-      title = '[' + (host?.name || localLabel()) + '] ' + title
-      if (workspaceName && !title.includes(workspaceName) && !body?.includes(workspaceName)) body = workspaceName + ' · ' + body
+    const hostName = workspaceId && (host || remote.hosts.size) ? host?.name || localLabel() : null
+    const display = notificationTitle({ title, hostName, workspaceName, paneTitle })
+    if (kind === 'attention' && workspaceName && body?.startsWith(workspaceName + ' · ')) {
+      body = compactWorkspace(workspaceName) + body.slice(workspaceName.length)
     }
     const focusInfo =
       workspaceId || worktreeId || terminalId
@@ -779,7 +782,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
         workspaceId,
         workspaceName,
         terminalId,
-        title,
+        ...display,
         subtitle,
         body,
         status: 'paused'
@@ -793,7 +796,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
         workspaceId,
         workspaceName,
         terminalId,
-        title,
+        ...display,
         subtitle,
         body,
         status: suppressStatus
@@ -804,7 +807,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
     try {
       const zh = isZh()
       const result = await notifier.send({
-        title,
+        ...display,
         subtitle,
         body,
         groupId: groupId ?? workspaceId ?? kind,
@@ -822,7 +825,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
         workspaceId,
         workspaceName,
         terminalId,
-        title,
+        ...display,
         subtitle,
         body,
         transport: result?.transport ?? 'orca',
@@ -837,7 +840,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
         workspaceId,
         workspaceName,
         terminalId,
-        title,
+        ...display,
         subtitle,
         body,
         status: 'failed'
@@ -951,7 +954,9 @@ export function createAllDoneNotifyController(orca, options = {}) {
       kind: 'all-done',
       workspaceId: batch.workspaceId,
       worktreeId: rich?.worktreeId ?? null,
-      workspaceName: batch.workspaceName,
+      workspaceName: config.scope === 'tab'
+        ? rich?.workspaceContext || batch.workspaceName
+        : batch.workspaceName,
       terminalId: globalRemote ? null : primaryTerminalId,
       sessionId: primarySessionId,
       paneKey: primaryPaneKey,
