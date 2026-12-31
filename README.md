@@ -25,7 +25,8 @@ Open the sidebar panel to see each host and its tracked workspaces. Hover over a
 
 - Existing completed turns are silent on first observation. Short turns between polls may be missed. Waiting and approval alerts use the same debounce and manual-only settings as local alerts. Remote filtering uses Orca metadata, without access to the remote process table.
 - Offline hosts retain their last known state. Global completion waits for every known host to respond. Tab and workspace completion only wait for their own host. Restart the worker after permanently unpairing a host to discard its last snapshot.
-- A remote click requests terminal or workspace activation on the issuing host. A headless host, folder or native chat may not support navigation. Remote clicks never fall back to local navigation. Focus suppression applies where Orca identifies the focused workspace locally.
+- Click the workspace card to open its workspace, or a terminal row to target that terminal. The panel reports the result. Orca can confirm terminal navigation without specifying which screen opened. The Mac can open a remote workspace when its catalog uniquely identifies the same host and workspace. Otherwise a paired desktop may receive a window request. Relayed WSL has no desktop window of its own. Select Native Chat tabs or Bots manually in Orca. The plugin never reopens a Bot session or matches a workspace by name.
+- A blue dot marks delivered alerts for each host and workspace during this worker session. Click the dot to mark alerts as read without navigating. Confirmed opening clears alerts through the selected notification. Offline, failed and unconfirmed requests leave the dot in place. Clearing history also clears all dots.
 
 ## Settings
 

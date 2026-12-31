@@ -12,7 +12,7 @@ const agent = (state, paneKey = 'tab:one', extra = {}) => ({
   terminalHandle: 'handle-' + paneKey, orcaSessionId: 'session-' + paneKey, ...extra
 })
 
-async function harness(t, settings = {}, hosts = [server, guest]) {
+async function harness(t, settings = {}, hosts = [server, guest], focusResult = { focused: true }) {
   const rows = new Map(hosts.map(h => [h.id, [agent('done')]]))
   const calls = [], alerts = [], focus = [], localCalls = []
   const api = {
@@ -35,7 +35,7 @@ async function harness(t, settings = {}, hosts = [server, guest]) {
     notifier: {
       dispose() {},
       async send(input) { alerts.push(input); return { delivered: true } },
-      async focusViaCli(input) { focus.push(input); return { focused: true } }
+      async focusViaCli(input) { focus.push(input); return focusResult }
     },
     async remoteExec(cli, args) {
       calls.push(args)
@@ -46,7 +46,7 @@ async function harness(t, settings = {}, hosts = [server, guest]) {
       if (!agents) throw Error('offline')
       if (agents.truncated) return json({ truncated: true })
       return json(args[0] === 'agent' ? { agents } : {
-        worktrees: [{ worktreeId: workspace, repo: 'App', displayName: 'Demo', agents }]
+        worktrees: [{ worktreeId: agents[0]?.worktreeId || workspace, repo: 'App', displayName: 'Demo', agents }]
       })
     }
   })
@@ -55,7 +55,7 @@ async function harness(t, settings = {}, hosts = [server, guest]) {
   await c.remote.discover()
   const poll = async () => { await c.remote.pollAll(); await tick() }
   await Promise.all([...c.remote.hosts.values()].map(h => h.pending)); await tick()
-  return { c, rows, calls, alerts, focus, localCalls, poll }
+  return { c, rows, calls, alerts, focus, localCalls, poll, api }
 }
 
 test('explicit environment discovery, no history replay or duplicate runtime events, safe focus', async t => {
@@ -80,7 +80,7 @@ test('explicit environment discovery, no history replay or duplicate runtime eve
   const target = alerts[1].focusTarget
   assert.equal(buildCliFocusFallbackCommand(target, 'orca'), null)
   await c.focusTarget(target)
-  assert.deepEqual(focus, [{ environment: guest.id, terminalId: 'handle-tab:one', worktreeId: workspace }])
+  assert.deepEqual(focus, [{ environment: guest.id, terminalId: 'handle-tab:one', worktreeId: workspace, terminalOnly: true }])
   rows.delete(guest.id); await poll()
   assert.equal((await c.focusTarget(target)).focused, false)
   assert.ok(!localCalls.some(([name]) => ['terminal.focus', 'terminal.read', 'workspace.open'].includes(name)))
@@ -152,11 +152,11 @@ test('a stalled runtime does not serialize local events or another runtime', asy
 test('remote terminal and fallback workspace commands both target the issuing environment', async () => {
   const calls = []
   const notifier = createDesktopNotifier({ orcaCliPath: 'orca', execFile: async (_, args) => {
-    calls.push(args); return { stdout: JSON.stringify({ result: { navigated: false } }) }
+    calls.push(args); return { stdout: JSON.stringify({ result: { focus: { navigated: false } } }) }
   } })
-  await notifier.focusViaCli({ environment: guest.id, terminalId: 'handle', worktreeId: workspace })
+  await notifier.focusViaCli({ environment: server.id, terminalId: 'handle', worktreeId: workspace })
   assert.equal(calls.length, 2)
-  for (const args of calls) assert.deepEqual(args.slice(-3), ['--environment', guest.id, '--json'])
+  for (const args of calls) assert.deepEqual(args.slice(-3), ['--environment', server.id, '--json'])
   notifier.dispose()
 })
 
@@ -186,6 +186,7 @@ test('same-name hosts remain distinct, paused and disabled attention settings ar
   rows.set(guest.id, [agent('done')])
   await poll()
   assert.equal(c.getSnapshot().history[0].status, 'paused')
+  assert.ok(c.getSnapshot().workspaces.every(ws => !ws.unread))
   assert.equal(alerts.length, 0)
 })
 
@@ -224,4 +225,131 @@ test('long remote titles keep the full session in history and workspace context 
     assert.equal(alert.focusTarget.environment, guest.id)
   }
   assert.deepEqual(c.getSnapshot().history.map(item => item.fullTitle), alerts.map(a => a.fullTitle).reverse())
+})
+
+const wsFor = (c, hostName) => c.getSnapshot().workspaces.find(ws => ws.hostName === hostName)
+
+test('delivered alerts stay separate across same-ID hosts and an older click cannot read a later alert', async t => {
+  const { c, rows, alerts, poll } = await harness(t)
+  assert.equal(wsFor(c, 'Guest').unread, false)
+  rows.set(guest.id, [agent('blocked')])
+  rows.set(server.id, [agent('waiting')])
+  await poll()
+  const old = alerts.find(alert => alert.focusTarget.environment === guest.id)
+  assert.equal(wsFor(c, 'Guest').unread, true)
+  assert.equal(wsFor(c, 'Desktop').unread, true)
+  rows.set(guest.id, [agent('done', 'tab:one', { mainAgent: { outcome: 'failure' } })])
+  await poll()
+  assert.equal((await c.focusTarget(old.focusTarget)).focused, true)
+  assert.equal(wsFor(c, 'Guest').unread, true)
+  assert.equal(c.getSnapshot().history.find(item => item.through === old.focusTarget.through).unreadIds.length, 0)
+  const ws = wsFor(c, 'Guest')
+  await c.focusTarget({ workspaceId: ws.id, through: ws.through })
+  assert.equal(wsFor(c, 'Guest').unread, false)
+  assert.equal(wsFor(c, 'Desktop').unread, true)
+  rows.delete(server.id)
+  await poll()
+  const desktop = wsFor(c, 'Desktop')
+  assert.equal((await c.focusTarget({ workspaceId: desktop.id })).reason, 'offline')
+  assert.equal(wsFor(c, 'Desktop').unread, true)
+  await c.markRead({ workspaceId: desktop.id, through: desktop.through })
+  assert.equal(wsFor(c, 'Desktop').unread, false)
+})
+
+test('WSL chat and Bot folders never reopen a session or fall back to a local name', async t => {
+  const { c, rows, poll, focus, localCalls } = await harness(t)
+  for (const [worktreeId, reason] of [[workspace, 'wsl'], ['folder:bot', 'folder']]) {
+    rows.set(guest.id, [agent('waiting', 'tab:one', { worktreeId, kind: 'chat', terminalHandle: null })])
+    await poll()
+    const ws = wsFor(c, 'Guest')
+    assert.equal((await c.focusTarget({ workspaceId: ws.id })).reason, reason)
+    assert.equal(wsFor(c, 'Guest').unread, true)
+    assert.equal(focus.length, 0)
+    assert.ok(!localCalls.some(([name]) => name === 'workspace.open' || name === 'terminal.focus'))
+    await c.markRead({ through: ws.through })
+    assert.equal(wsFor(c, 'Guest').unread, false)
+  }
+})
+
+test('only a unique catalog ID on the exact runtime can open a remote workspace here', async t => {
+  const { c, rows, poll, api } = await harness(t)
+  rows.set(guest.id, [agent('waiting', 'tab:one', { terminalHandle: null })])
+  await poll()
+  const ws = wsFor(c, 'Guest')
+  const opened = []
+  const item = { hostId: 'runtime:' + encodeURIComponent(guest.id), projectId: 'repo', path: '/demo', id: 'mirror' }
+  const workspaces = [item, { ...item, hostId: 'local' }]
+  api.call = async (name, args) => {
+    if (name === 'workspace.list') return { workspaces }
+    if (name === 'workspace.open') { opened.push(args); return { opened: true } }
+  }
+  assert.equal((await c.focusTarget({ workspaceId: ws.id })).focused, false)
+  assert.equal(opened.length, 0)
+  workspaces[1].id = 'local'
+  assert.equal((await c.focusTarget({ workspaceId: ws.id })).focused, true)
+  assert.deepEqual(opened, [{ workspaceId: 'mirror' }])
+  assert.equal(wsFor(c, 'Guest').unread, false)
+})
+
+test('CLI confirms nested focus only, rejects unavailable windows and WSL activation', async () => {
+  const calls = []
+  let result = { focus: { navigated: true } }
+  const notifier = createDesktopNotifier({ orcaCliPath: 'orca', execFile: async (_, args) => {
+    calls.push(args)
+    return { stdout: JSON.stringify({ result }) }
+  } })
+  const input = { environment: server.id, worktreeId: workspace }
+  assert.equal((await notifier.focusViaCli({ ...input, terminalId: 'handle' })).focused, true)
+  assert.equal(calls.length, 1)
+  for (const hostWindow of ['none', 'unavailable', 'requested']) {
+    result = { hostWindow }
+    const response = await notifier.focusViaCli(input)
+    assert.equal(response.focused, false)
+    assert.equal(Boolean(response.requested), hostWindow === 'requested')
+  }
+  assert.equal((await notifier.focusViaCli({ ...input, environment: guest.id })).focused, false)
+  assert.equal(calls.length, 4)
+  notifier.dispose()
+})
+
+test('global completion marks its participants separately, and manual history read clears the rest', async t => {
+  const { c, rows, poll } = await harness(t, { scope: 'global' })
+  for (const state of ['working', 'done']) {
+    for (const h of [server, guest]) rows.set(h.id, [agent(state)])
+    await poll()
+  }
+  const item = c.getSnapshot().history[0]
+  assert.equal(item.unreadIds.length, 2)
+  await c.markRead({ workspaceId: wsFor(c, 'Guest').id })
+  assert.equal(wsFor(c, 'Guest').unread, false)
+  assert.equal(wsFor(c, 'Desktop').unread, true)
+  await c.markRead({ through: item.through })
+  assert.equal(wsFor(c, 'Desktop').unread, false)
+})
+
+test('requesting a paired host window does not acknowledge the alert', async t => {
+  const request = { focused: false, requested: true, remote: true }
+  const { c, rows, poll, focus } = await harness(t, {}, [server], request)
+  rows.set(server.id, [agent('waiting', 'tab:one', { terminalHandle: null })])
+  await poll()
+  const ws = wsFor(c, 'Desktop')
+  assert.deepEqual(await c.focusTarget({ workspaceId: ws.id }), request)
+  assert.deepEqual(focus, [{ environment: server.id, worktreeId: workspace }])
+  assert.equal(wsFor(c, 'Desktop').unread, true)
+  await c.clearHistory()
+  assert.equal(wsFor(c, 'Desktop').unread, false)
+})
+
+test('local alerts require confirmed opening and test alerts add no unread dot', async t => {
+  const { c, api } = await harness(t, {}, [], { focused: false })
+  const target = { workspaceId: 'local' }
+  await c.handleAgentStatusChanged({ ...target, paneKey: 'tab:one', state: 'blocked' })
+  assert.equal(wsFor(c, 'Local').unread, true)
+  assert.equal((await c.focusTarget(target)).focused, false)
+  assert.equal(wsFor(c, 'Local').unread, true)
+  api.call = async name => ({ opened: name === 'workspace.open' })
+  assert.deepEqual(await c.focusTarget(target), { focused: true, via: 'workspace.open' })
+  assert.equal(wsFor(c, 'Local').unread, false)
+  await c.sendTestNotification()
+  assert.equal(wsFor(c, 'Local').unread, false)
 })

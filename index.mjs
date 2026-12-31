@@ -203,6 +203,24 @@ export function createAllDoneNotifyController(orca, options = {}) {
     return isZh() ? '本机' : 'Local'
   }
 
+  // Scoped workspace IDs already include the issuing environment for remote rows.
+  // A delayed focus result must not acknowledge alerts received after the click.
+  let sequence = 0
+  const unread = new Map()
+  function acknowledge({ workspaceId, through = sequence } = {}) {
+    if (workspaceId && unread.get(workspaceId) <= through) unread.delete(workspaceId)
+    tracker.acknowledge(workspaceId, through)
+  }
+
+  function markRead(input) {
+    if (input?.workspaceId) acknowledge(input)
+    else if (Number.isSafeInteger(input?.through)) {
+      const item = tracker.getSnapshot(config).history.find(h => h.through === input.through)
+      for (const workspaceId of item?.unreadIds ?? []) acknowledge({ workspaceId, through: input.through })
+    }
+    return pushUiState()
+  }
+
   function getSnapshot() {
     const snapshot = tracker.getSnapshot(config, [...pendingTimers.keys()])
     snapshot.hosts = [...remote.hosts.values()].map(({ name, online }) => ({ name, online }))
@@ -211,6 +229,11 @@ export function createAllDoneNotifyController(orca, options = {}) {
       ws.hostName = host?.name ?? localLabel()
       ws.displayName = compactWorkspace(ws.name)
       ws.offline = Boolean(host && !host.online)
+      ws.unread = unread.has(ws.id)
+      ws.through = unread.get(ws.id) ?? 0
+      for (const pane of ws.panes) {
+        if (host) pane.terminalId = host.rows.get(pane.paneKey)?.terminalId ?? null
+      }
     }
     return snapshot
   }
@@ -325,20 +348,58 @@ export function createAllDoneNotifyController(orca, options = {}) {
   }
 
   async function focusTarget(target) {
-    if (!target || typeof target !== 'object') {
-      return { focused: false }
+    const through = target?.through ?? sequence
+    const result = await navigate(target)
+    if (result.focused && target.workspaceId) {
+      acknowledge({ workspaceId: target.workspaceId, through })
+      await pushUiState()
     }
+    return result
+  }
+
+  // Never substitute a bare ID or a similar name across hosts. Only a unique
+  // catalog row belonging to this execution host can be opened on this desktop.
+  async function openRemoteOnDesktop(host, worktreeId) {
+    if (!orca.host?.has?.('workspace.list') || !orca.host.has('workspace.open')) return false
+    try {
+      const { workspaces, truncated } = await orca.host.call('workspace.list')
+      if (truncated || !Array.isArray(workspaces)) return false
+      const hostId = 'runtime:' + encodeURIComponent(host.id)
+      const matches = workspaces.filter(ws => ws.hostId === hostId && (
+        ws.id === worktreeId || (ws.projectId && ws.path && ws.projectId + '::' + ws.path === worktreeId)
+      ))
+      if (matches.length !== 1) return false
+      const workspaceId = matches[0].id
+      if (!workspaceId || workspaces.filter(ws => ws.id === workspaceId).length !== 1) return false
+      return (await orca.host.call('workspace.open', { workspaceId }))?.opened === true
+    } catch {
+      return false
+    }
+  }
+
+  async function navigate(target) {
+    if (!target || typeof target !== 'object') return { focused: false }
     if (isRemote(target.workspaceId) || target.environment || isRemote(target.terminalId) || isRemote(target.worktreeId)) {
       const host = remote.owner(target.workspaceId)
-      if (!host?.online || !notifier.focusViaCli) return { focused: false }
-      const row = [...host.rows.values()].find(r => r.workspaceId === target.workspaceId &&
-        r.terminalId && r.terminalId === target.terminalId)
-      return notifier.focusViaCli({
-        environment: host.id, terminalId: row?.terminalHandle,
-        worktreeId: host.workspaces.get(target.workspaceId).worktreeId
-      })
+      if (!host?.online) return { focused: false, reason: 'offline' }
+      const worktreeId = host.workspaces.get(target.workspaceId).worktreeId
+      const rows = [...host.rows.values()].filter(r => r.workspaceId === target.workspaceId)
+      const row = target.terminalId
+        ? rows.find(r => r.terminalId === target.terminalId)
+        : !target.paneKey && rows.length === 1 ? rows[0] : null
+      if (row?.terminalHandle && notifier.focusViaCli) {
+        const result = await notifier.focusViaCli({
+          environment: host.id, terminalId: row.terminalHandle, worktreeId, terminalOnly: true
+        })
+        if (result.focused) return { ...result, via: 'paired-terminal' }
+      }
+      if (await openRemoteOnDesktop(host, worktreeId)) return { focused: true, via: 'workspace.open' }
+      if (worktreeId.startsWith('folder:')) return { focused: false, reason: 'folder' }
+      if (host.id.startsWith('relayed-wsl:')) return { focused: false, reason: 'wsl' }
+      if (!notifier.focusViaCli) return { focused: false }
+      return notifier.focusViaCli({ environment: host.id, worktreeId })
     }
-    await notifier.activateOrcaApp()
+    await notifier.activateOrcaApp?.()
     const resolvedTerminalId = await resolveTerminalIdForFocus(target)
     if (resolvedTerminalId && orca.host?.has?.('terminal.focus')) {
       try {
@@ -369,13 +430,11 @@ export function createAllDoneNotifyController(orca, options = {}) {
       if (orca.host?.has?.('workspace.list')) {
         try {
           const listed = await orca.host.call('workspace.list')
-          const ws = listed?.workspaces?.find(
-            (item) =>
-              item?.id === target.workspaceId ||
-              (target.worktreeId &&
-                (item?.id === target.worktreeId ||
-                  (item?.path && target.worktreeId.endsWith(`::${item.path}`))))
-          )
+          const matches = listed?.workspaces?.filter(item => !item.hostId?.startsWith('runtime:') &&
+            (item.id === target.workspaceId || (target.worktreeId &&
+              (item.id === target.worktreeId || (item.projectId && item.path &&
+                item.projectId + '::' + item.path === target.worktreeId)))))
+          const ws = matches?.length === 1 ? matches[0] : null
           if (ws?.id && ws.id !== target.workspaceId) {
             const retry = await orca.host.call('workspace.open', { workspaceId: ws.id })
             if (retry?.opened) {
@@ -393,6 +452,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
         ...target,
         terminalId: resolvedTerminalId ?? target.terminalId ?? null
       })
+      if (cliResult?.requested) return cliResult
       if (cliResult?.focused) {
         orca.log?.(`[workspace-all-done-notify] focused via ${cliResult.via}`)
         return cliResult
@@ -743,6 +803,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
   async function deliverNotification({
     kind,
     workspaceId,
+    workspaceIds = workspaceId ? [workspaceId] : [],
     worktreeId = null,
     workspaceName,
     terminalId = null,
@@ -763,10 +824,12 @@ export function createAllDoneNotifyController(orca, options = {}) {
     if (kind === 'attention' && workspaceName && body?.startsWith(workspaceName + ' · ')) {
       body = compactWorkspace(workspaceName) + body.slice(workspaceName.length)
     }
+    const through = ++sequence
     const focusInfo =
       workspaceId || worktreeId || terminalId
         ? {
             ...(host ? { environment: host.id } : {}),
+            through,
             workspaceId: workspaceId ?? null,
             worktreeId: worktreeId ?? null,
             terminalId: terminalId ?? null,
@@ -820,8 +883,12 @@ export function createAllDoneNotifyController(orca, options = {}) {
         clearAllLabel: zh ? '清空全部' : 'Clear all',
         moreLabelTemplate: zh ? '+{n} 条' : '+{n}'
       })
+      const unreadIds = result?.delivered && kind !== 'test' ? workspaceIds : []
+      for (const id of unreadIds) unread.set(id, Math.max(unread.get(id) ?? 0, through))
       tracker.recordHistory({
         kind,
+        through,
+        unreadIds,
         workspaceId,
         workspaceName,
         terminalId,
@@ -953,6 +1020,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
     await deliverNotification({
       kind: 'all-done',
       workspaceId: batch.workspaceId,
+      workspaceIds: batch.workspaceId ? [batch.workspaceId] : [...new Set(batch.panes.map(p => p.workspaceId).filter(Boolean))],
       worktreeId: rich?.worktreeId ?? null,
       workspaceName: config.scope === 'tab'
         ? rich?.workspaceContext || batch.workspaceName
@@ -1148,6 +1216,10 @@ export function createAllDoneNotifyController(orca, options = {}) {
       return
     }
     const context = payload?.context
+    const id = context?.workspaceListId ?? context?.workspaceId
+    if (id && !remoteCatalogIds.has(id) && !isRemote(id) && !tracker.isWorkspaceFocused(id)) {
+      acknowledge({ workspaceId: tracker.getWorkspace(id)?.id ?? id })
+    }
     tracker.setFocusedContext(remoteCatalogIds.has(context?.workspaceListId ?? context?.workspaceId) ? null : context ?? null)
     await pushUiState()
   }
@@ -1165,6 +1237,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
     }
     const removedId = tracker.removeWorkspace(payload)
     if (removedId) {
+      unread.delete(removedId)
       cancelPending(removedId)
       clearHeldTarget(removedId)
       for (const key of [...pendingTimers.keys()]) {
@@ -1297,6 +1370,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
   }
 
   function clearHistory() {
+    unread.clear()
     tracker.clearHistory()
     return pushUiState()
   }
@@ -1326,6 +1400,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
     cycleOverlayPosition,
     sendTestNotification,
     focusTarget,
+    markRead,
     clearHistory,
     setHostLocale,
     startReconcileLoop,
@@ -1415,6 +1490,9 @@ export default async function activate(orca) {
     )
     activeDisposables.push(
       orca.panels.handle('state.clearHistory', () => activeController.clearHistory())
+    )
+    activeDisposables.push(
+      orca.panels.handle('state.markRead', (input) => activeController.markRead(input))
     )
     activeDisposables.push(
       orca.panels.handle('state.focus', (input) => activeController.focusTarget(input))

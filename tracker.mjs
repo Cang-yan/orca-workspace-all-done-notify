@@ -1027,6 +1027,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
           lastUpdatedAt: ws.lastUpdatedAt,
           panes: panes.map((p) => ({
             paneKey: p.paneKey,
+            terminalId: p.terminalId,
             tabGroupId: p.tabGroupId,
             title: p.title,
             agent: p.agent,
@@ -1073,6 +1074,13 @@ export function createWorkspaceCompletionTracker(options = {}) {
     peekAllDoneBatch,
     consumeAllDoneBatch,
     recordHistory,
+    acknowledge(workspaceId, through) {
+      for (const item of history) {
+        if (item.unreadIds?.length && item.through <= through) {
+          item.unreadIds = item.unreadIds.filter(id => id !== workspaceId)
+        }
+      }
+    },
     clearHistory,
     getSnapshot,
     isWorkspaceFocused,

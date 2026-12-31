@@ -1741,7 +1741,7 @@ test('focusTarget falls back to orca CLI when host API focus methods fail', asyn
     swiftcPath: null,
     execFile: async (cmd, args) => {
       cliCalls.push({ cmd, args })
-      return { stdout: '', stderr: '' }
+      return { stdout: JSON.stringify({ result: { focus: { navigated: true }, hostWindow: 'requested' } }) }
     }
   })
 
@@ -1753,7 +1753,7 @@ test('focusTarget falls back to orca CLI when host API focus methods fail', asyn
   assert.equal(termRes.via, 'cli:terminal-switch')
   assert.ok(
     cliCalls.some(
-      (c) => c.args.join(' ') === 'terminal switch --terminal term-fallback-7'
+      (c) => c.args.join(' ') === 'terminal switch --terminal term-fallback-7 --environment local --json'
     )
   )
 
@@ -1763,11 +1763,12 @@ test('focusTarget falls back to orca CLI when host API focus methods fail', asyn
     terminalId: null,
     surfaceKind: 'chat'
   })
-  assert.equal(wtRes.focused, true)
+  assert.equal(wtRes.focused, false)
+  assert.equal(wtRes.requested, true)
   assert.equal(wtRes.via, 'cli:worktree-activate')
   assert.ok(
     cliCalls.some(
-      (c) => c.args.join(' ') === 'worktree activate --worktree identity:wt2:local:abc'
+      (c) => c.args.join(' ') === 'worktree activate --worktree identity:wt2:local:abc --environment local --json'
     )
   )
 

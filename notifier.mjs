@@ -315,7 +315,7 @@ export function createDesktopNotifier(options = {}) {
     if (!focusTarget || typeof focusTarget !== 'object' || !orcaCliPath) {
       return { focused: false }
     }
-    const env = focusTarget.environment ? ['--environment', focusTarget.environment, '--json'] : []
+    const env = ['--environment', focusTarget.environment || 'local', '--json']
     if (typeof focusTarget.terminalId === 'string' && focusTarget.terminalId.trim()) {
       try {
         const result = await execFile(
@@ -323,7 +323,7 @@ export function createDesktopNotifier(options = {}) {
           ['terminal', 'switch', '--terminal', focusTarget.terminalId.trim(), ...env],
           { timeout: 4_000 }
         )
-        if (!env.length || JSON.parse(result.stdout)?.result?.navigated === true) {
+        if (JSON.parse(result.stdout)?.result?.focus?.navigated === true) {
           return { focused: true, via: 'cli:terminal-switch' }
         }
       } catch {
@@ -334,13 +334,16 @@ export function createDesktopNotifier(options = {}) {
       (typeof focusTarget.worktreeId === 'string' && focusTarget.worktreeId.trim()) ||
       (typeof focusTarget.workspaceId === 'string' && focusTarget.workspaceId.trim()) ||
       ''
+    if (focusTarget.terminalOnly || focusTarget.environment?.startsWith('relayed-wsl:')) return { focused: false }
     if (rawWorktree && !rawWorktree.startsWith('folder:')) {
       const selector = rawWorktree.startsWith('identity:') ? rawWorktree : `id:${rawWorktree}`
       try {
-        await execFile(orcaCliPath, ['worktree', 'activate', '--worktree', selector, ...env], {
+        const result = await execFile(orcaCliPath, ['worktree', 'activate', '--worktree', selector, ...env], {
           timeout: 4_000
         })
-        return { focused: true, via: 'cli:worktree-activate' }
+        if (JSON.parse(result.stdout)?.result?.hostWindow === 'requested') {
+          return { focused: false, requested: true, remote: Boolean(focusTarget.environment), via: 'cli:worktree-activate' }
+        }
       } catch {
         // Ignore CLI fallback failures.
       }

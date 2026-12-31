@@ -39,12 +39,18 @@ test('sidebar renders escaped full titles and dedicated status and context eleme
   context.render({
     config: { uiLanguage: 'zh-CN' },
     workspaces: [{ id: 'demo', name: title, displayName: 'Atlas', hostName: 'Remote',
-      aggregateState: 'attention', panes: [{ title, state: 'blocked' }] }],
-    history: [{ ...notificationTitle({ title, hostName: 'Remote', workspaceName: 'Atlas' }), status: 'delivered' }]
+      aggregateState: 'attention', unread: true, through: 4,
+      panes: [{ title, state: 'blocked', terminalId: 'term"&' }] }],
+    history: [{ ...notificationTitle({ title, hostName: 'Remote', workspaceName: 'Atlas' }),
+      status: 'delivered', through: 4, unreadIds: ['demo'] }]
   })
   assert.ok(!root.innerHTML.includes('<b>'))
   assert.ok(root.innerHTML.includes('title="A&quot;&lt;b&gt;&amp;' + '长标题'.repeat(100) + '"'))
   assert.match(root.innerHTML, /class="pane-state">需授权/)
   assert.match(root.innerHTML, /class="history-title" title="\[Remote\] A&quot;/)
   assert.match(root.innerHTML, /Atlas · \[Remote\]/)
+  assert.match(root.innerHTML, /data-terminal="term&quot;&amp;"/)
+  assert.match(root.innerHTML, /data-read="4" data-ws="demo"/)
+  assert.match(root.innerHTML, /data-read="4" data-ws=""/)
+  assert.equal(root.innerHTML.match(/aria-label="有未读通知，点击标为已读"/g).length, 2)
 })
