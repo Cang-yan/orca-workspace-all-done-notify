@@ -15,13 +15,17 @@ Batch agent completion notifications in [Orca](https://orca.dev) so you get **on
 - **Click-to-focus routing (macOS + panel)** — Clicking a floating banner or [`terminal-notifier`](https://github.com/julienXX/terminal-notifier) notification brings Orca to the front and focuses the exact terminal tab/pane (`terminal.focus`, resolving missing `terminalId` dynamically) or workspace (`workspace.open`), with a stateless `orca` CLI fallback (`orca terminal switch` / `orca worktree activate`) so clicks keep working even after plugin restarts. Note: Orca's Plugin Host API does not yet expose switching between Native Chat tabs inside the same worktree (`stablyai/orca#42069`).
 - **Status bar & bilingual sidebar panel** — Live count of running/attention agents, clickable workspace & notification history cards, and one-click Pause/Resume (`en` and `zh-CN`, following Orca's locale).
 
-## Recommended Setup
+## Paired hosts on macOS (prototype)
 
-1. Install this plugin from the Orca Plugin Directory or via CLI:
-   ```bash
-   orca plugin install apple-ouyang/orca-workspace-all-done-notify
-   ```
-2. Open **Orca Settings → Notifications** and turn off native **Agent Task Complete** notifications if you want to avoid duplicate per-agent alerts while using this plugin.
+Tested with Orca 1.4.326. Pair the server in Orca first. Run the plugin on the Mac only. To try this fork, disable any other copy first to avoid duplicate alerts. Review the trusted-worker approval and the pinned revision before enabling it.
+
+    orca plugin install Cang-yan/orca-workspace-all-done-notify --ref Cang-yan/feat-workspace-all-done --json
+
+Open the sidebar panel to see each host and its tracked workspaces. Local changes use Orca events. Every 15 seconds the worker discovers paired environments and relayed WSL distributions with `orca host list --include-wsl --json`. Every 3 seconds it samples each remote independently with `agent list` and `worktree ps` using its explicit `--environment` ID. No server names or credentials need to be configured. Remote summaries can appear on the Mac lock screen.
+
+- Existing completed turns are silent on first observation. Short turns between polls may be missed. Waiting and approval alerts use the same debounce and manual-only settings as local alerts. Remote filtering uses Orca metadata, without access to the remote process table.
+- Offline hosts retain their last known state. Global completion waits for every known host to respond. Tab and workspace completion only wait for their own host. Restart the worker after permanently unpairing a host to discard its last snapshot.
+- A remote click requests terminal or workspace activation on the issuing host. A headless host, folder or native chat may not support navigation. Remote clicks never fall back to local navigation. Focus suppression applies where Orca identifies the focused workspace locally.
 
 ## Settings
 
@@ -42,7 +46,7 @@ Batch agent completion notifications in [Orca](https://orca.dev) so you get **on
 ## Development & Tests
 
 ```bash
-node --test index.test.mjs
+node --test *.test.mjs
 orca plugin validate .
 orca plugin check .
 ```

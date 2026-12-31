@@ -35,6 +35,9 @@ export function buildCliFocusFallbackCommand(focusTarget, orcaCliPath) {
   if (!focusTarget || typeof focusTarget !== 'object' || !orcaCliPath) {
     return null
   }
+  // The callback resolves scoped identifiers against the live host registry.
+  // Never pass a stale remote target to an unscoped shell fallback.
+  if (focusTarget.environment || focusTarget.workspaceId?.startsWith('remote/')) return null
   const cli = shellQuote(orcaCliPath)
   if (typeof focusTarget.terminalId === 'string' && focusTarget.terminalId.trim()) {
     return `${cli} terminal switch --terminal ${shellQuote(focusTarget.terminalId.trim())} >/dev/null 2>&1`
@@ -306,14 +309,17 @@ export function createDesktopNotifier(options = {}) {
     if (!focusTarget || typeof focusTarget !== 'object' || !orcaCliPath) {
       return { focused: false }
     }
+    const env = focusTarget.environment ? ['--environment', focusTarget.environment, '--json'] : []
     if (typeof focusTarget.terminalId === 'string' && focusTarget.terminalId.trim()) {
       try {
-        await execFile(
+        const result = await execFile(
           orcaCliPath,
-          ['terminal', 'switch', '--terminal', focusTarget.terminalId.trim()],
+          ['terminal', 'switch', '--terminal', focusTarget.terminalId.trim(), ...env],
           { timeout: 4_000 }
         )
-        return { focused: true, via: 'cli:terminal-switch' }
+        if (!env.length || JSON.parse(result.stdout)?.result?.navigated === true) {
+          return { focused: true, via: 'cli:terminal-switch' }
+        }
       } catch {
         // Fall through to worktree activation.
       }
@@ -325,7 +331,7 @@ export function createDesktopNotifier(options = {}) {
     if (rawWorktree && !rawWorktree.startsWith('folder:')) {
       const selector = rawWorktree.startsWith('identity:') ? rawWorktree : `id:${rawWorktree}`
       try {
-        await execFile(orcaCliPath, ['worktree', 'activate', '--worktree', selector], {
+        await execFile(orcaCliPath, ['worktree', 'activate', '--worktree', selector, ...env], {
           timeout: 4_000
         })
         return { focused: true, via: 'cli:worktree-activate' }

@@ -462,7 +462,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
       }
     }
     for (const [id, ws] of workspaces.entries()) {
-      if (!seenIds.has(id) && !hasActivePanes(ws)) {
+      if (!ws.remote && !seenIds.has(id) && !hasActivePanes(ws)) {
         workspaces.delete(id)
       }
     }
@@ -637,7 +637,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
     }
 
     const ws = ensureWorkspace(workspaceId, { rawId: rawId ?? undefined })
-    const tabGroupId = resolveTabGroupId(payload.paneKey)
+    const tabGroupId = payload.tabGroupId ?? resolveTabGroupId(payload.paneKey)
     const tabTargetKey = makeTabTargetKey(workspaceId, tabGroupId)
 
     const existingMatchedKey = findMatchingPaneKey(ws, payload)
@@ -657,7 +657,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
       terminalId: payload.terminalId ?? prev?.terminalId ?? null,
       sessionId: payload.sessionId ?? prev?.sessionId ?? extractSessionIdFromPaneKey(payload.paneKey),
       title: payload.title ?? prev?.title ?? null,
-      agent: prev?.agent ?? null,
+      agent: payload.agent ?? prev?.agent ?? null,
       isDispatchedTask:
         Boolean(payload.task) ||
         Boolean(payload.parentPaneKey) ||
@@ -670,6 +670,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
     }
     ws.panes.set(payload.paneKey, paneRecord)
 
+    if (payload.historical) return { action: 'ignore' }
     const tabBatch = ensureTabBatch(ws, tabGroupId)
 
     if (ACTIVE_AGENT_STATES.has(nextState)) {
@@ -751,6 +752,22 @@ export function createWorkspaceCompletionTracker(options = {}) {
       return { action: 'cancel-pending', targetKey: workspaceId, workspaceId }
     }
     return { action: 'schedule-all-done', targetKey: workspaceId, workspaceId }
+  }
+
+  // Disappearing panes (including sleeping terminals) are not completion events.
+  function forgetPane(workspaceId, paneKey) {
+    const ws = workspaces.get(workspaceId)
+    const pane = ws?.panes.get(paneKey)
+    if (!pane) return
+    ws.panes.delete(paneKey)
+    ws.batchPanes.delete(paneKey)
+    if (!ws.batchPanes.size) ws.batchActive = false
+    const tab = ws.tabBatches.get(pane.tabGroupId)
+    tab?.panes.delete(paneKey)
+    if (!tab?.panes.size) ws.tabBatches.delete(pane.tabGroupId)
+    globalBatchPanes.delete(workspaceId + '::' + paneKey)
+    if (!globalBatchPanes.size) globalBatchActive = false
+    if (!ws.panes.size) workspaces.delete(workspaceId)
   }
 
   function removeWorkspace(payload) {
@@ -1044,6 +1061,10 @@ export function createWorkspaceCompletionTracker(options = {}) {
   }
 
   return {
+    forgetPane,
+    upsertRemoteWorkspace(meta) {
+      ensureWorkspace(meta.id, meta).remote = true
+    },
     setFocusedContext,
     syncWorkspaceCatalog,
     reconcileWorkspaceAgents,

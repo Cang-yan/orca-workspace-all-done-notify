@@ -50,6 +50,7 @@ export function resolveOrcaCliPath(options = {}) {
   const exists = options.existsSync ?? existsSync
   const home = options.home ?? homedir()
   const candidates = [
+    '/Applications/Orca.app/Contents/Resources/bin/orca',
     join(home, '.local', 'bin', 'orca'),
     '/opt/homebrew/bin/orca',
     '/usr/local/bin/orca',
@@ -404,7 +405,7 @@ function collectActiveDescendantWorkers(seedPaneKeys, matchedRows, allAgentRows)
   }
 }
 
-function normalizeWorktreePsRows(parsed) {
+export function normalizeWorktreePsRows(parsed) {
   const worktrees = parsed?.result?.worktrees ?? parsed?.worktrees
   if (!Array.isArray(worktrees)) {
     return null
@@ -470,6 +471,8 @@ function normalizeWorktreePsRows(parsed) {
         hasLivePty: agent.hasLivePty === true,
         prompt: typeof agent.prompt === 'string' ? agent.prompt : null,
         state: agent.state ?? null,
+        stateStartedAt: agent.stateStartedAt,
+        mainAgent: agent.mainAgent,
         children: Array.isArray(agent.children) ? agent.children : [],
         title: agent.displayName || agent.conversationName || agent.title || null,
         lastAssistantMessage: agent.lastAssistantMessage ?? null,
@@ -514,6 +517,7 @@ export async function fetchRichAgentContext({
   orca,
   execFile = execFileAsync,
   orcaCliPath = null,
+  source = null,
   checkProcessArgs = true,
   platform = process.platform
 }) {
@@ -522,35 +526,40 @@ export async function fetchRichAgentContext({
   let agentRows = []
   let worktreeById = null
 
-  try {
-    const { stdout } = await execFile(cli, ['worktree', 'ps', '--json'], {
-      timeout: CLI_TIMEOUT_MS,
-      maxBuffer: 8 * 1024 * 1024
-    })
-    const parsed = JSON.parse(stdout)
-    const fromPs = normalizeWorktreePsRows(parsed)
-    if (fromPs) {
-      agentRows = fromPs.agentRows
-      worktreeById = fromPs.worktreeById
-    } else if (Array.isArray(parsed?.result?.agents)) {
-      agentRows = parsed.result.agents
-    }
-  } catch (err) {
-    orca?.log?.(
-      `[workspace-all-done-notify] orca worktree ps failed, falling back to agent list: ${err?.message ?? String(err)}`
-    )
-    // Fall back to `orca agent list --json` on older CLI builds.
+  if (source) {
+    agentRows = source.agentRows
+    worktreeById = source.worktreeById
+  } else {
     try {
-      const { stdout } = await execFile(cli, ['agent', 'list', '--json'], {
+      const { stdout } = await execFile(cli, ['worktree', 'ps', '--json'], {
         timeout: CLI_TIMEOUT_MS,
-        maxBuffer: 4 * 1024 * 1024
+        maxBuffer: 8 * 1024 * 1024
       })
       const parsed = JSON.parse(stdout)
-      if (Array.isArray(parsed?.result?.agents)) {
+      const fromPs = normalizeWorktreePsRows(parsed)
+      if (fromPs) {
+        agentRows = fromPs.agentRows
+        worktreeById = fromPs.worktreeById
+      } else if (Array.isArray(parsed?.result?.agents)) {
         agentRows = parsed.result.agents
       }
-    } catch {
-      // CLI unavailable or timed out: continue with terminal.read fallback.
+    } catch (err) {
+      orca?.log?.(
+        `[workspace-all-done-notify] orca worktree ps failed, falling back to agent list: ${err?.message ?? String(err)}`
+      )
+      // Fall back to `orca agent list --json` on older CLI builds.
+      try {
+        const { stdout } = await execFile(cli, ['agent', 'list', '--json'], {
+          timeout: CLI_TIMEOUT_MS,
+          maxBuffer: 4 * 1024 * 1024
+        })
+        const parsed = JSON.parse(stdout)
+        if (Array.isArray(parsed?.result?.agents)) {
+          agentRows = parsed.result.agents
+        }
+      } catch {
+        // CLI unavailable or timed out: continue with terminal.read fallback.
+      }
     }
   }
 
@@ -572,7 +581,7 @@ export async function fetchRichAgentContext({
 
   // Fallback for CLI-launched automated PTY terminals (`orca terminal create --command "agy ... --prompt-interactive ..."`)
   // created inside a manual worktree where Orca does not yet expose terminal-level cliCreated provenance.
-  if (checkProcessArgs !== false) {
+  if (!source && checkProcessArgs !== false) {
     const unresolvedPtyRows = paneReasons
       .filter((entry) => entry.autoReason === null && entry.row?.hasLivePty === true)
       .map((entry) => entry.row)
@@ -631,7 +640,7 @@ export async function fetchRichAgentContext({
   // `orca worktree ps` truncates lastAssistantMessage at ~200 chars and flattens newlines;
   // fetch the full last assistant message when ps looks truncated or empty.
   const psLikelyTruncated = rawPsMessage.trim().length >= PS_TRUNCATION_THRESHOLD
-  if ((!summary || psLikelyTruncated) && !allNonManual && primarySessionId) {
+  if (!source && (!summary || psLikelyTruncated) && !allNonManual && primarySessionId) {
     try {
       const { stdout } = await execFile(
         cli,
@@ -651,7 +660,7 @@ export async function fetchRichAgentContext({
     primary?.row?.terminalId ??
     paneList.find((p) => p.terminalId)?.terminalId ??
     null
-  if (!summary && !allNonManual && primaryTerminalId && orca?.host?.has?.('terminal.read')) {
+  if (!source && !summary && !allNonManual && primaryTerminalId && orca?.host?.has?.('terminal.read')) {
     try {
       const res = await orca.host.call('terminal.read', {
         terminalId: primaryTerminalId,

@@ -1,5 +1,6 @@
 import { execFile as execFileCallback } from 'node:child_process'
 import { promisify } from 'node:util'
+import { createRemoteMonitor, isRemote } from './remote.mjs'
 import { createDesktopNotifier } from './notifier.mjs'
 import { applyRichSummaryToNotification, fetchRichAgentContext } from './summary.mjs'
 import {
@@ -101,7 +102,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
   const clearTimeoutFn = options.clearTimeout ?? clearTimeout
   const setIntervalFn = options.setInterval ?? setInterval
   const clearIntervalFn = options.clearInterval ?? clearInterval
-  const fetchRichContextFn = options.fetchRichAgentContext ?? fetchRichAgentContext
+  const localContext = options.fetchRichAgentContext ?? fetchRichAgentContext
   const attentionDebounceMs =
     typeof options.attentionDebounceMs === 'number' && Number.isFinite(options.attentionDebounceMs)
       ? Math.max(0, options.attentionDebounceMs)
@@ -126,6 +127,91 @@ export function createAllDoneNotifyController(orca, options = {}) {
   const probedPanes = new Set()
   let reconcileTimer = null
   let disposed = false
+  let remoteTimer = null
+  const remoteCatalogIds = new Set()
+  const deferredAttention = new Map()
+  const remote = createRemoteMonitor({
+    execute: options.remoteExec,
+    onSnapshot: applyRemoteSnapshot,
+    onChange: () => void pushUiState()
+  })
+
+  function applyRemoteSnapshot(host, previous) {
+    for (const [key, old] of previous) {
+      if (host.rows.get(key)?.workspaceId !== old.workspaceId) {
+        cancelPendingAttention(key)
+        deferredAttention.delete(key)
+        tracker.forgetPane(old.workspaceId, key)
+      }
+    }
+    for (const ws of host.workspaces.values()) tracker.upsertRemoteWorkspace(ws)
+    // Apply starts before finishes so simultaneous changes cannot transiently empty a batch.
+    const changes = []
+    for (const row of host.rows.values()) {
+      const old = previous.get(row.paneKey)
+      const deferred = deferredAttention.get(row.paneKey)
+      if (deferred) {
+        deferredAttention.delete(row.paneKey)
+        if (config.notifyOnAttention && row.state === deferred.state) void scheduleAttention(deferred)
+      }
+      if (old?.state !== row.state || old.workspaceId !== row.workspaceId) {
+        changes.push(row)
+      } else if (row.state === 'done' && row.stateStartedAt > old.stateStartedAt &&
+          row.sessionId && row.sessionId === old.sessionId && row.mainAgent?.outcome) {
+        // A short turn may start and finish between two polls. Use the state transition
+        // timestamp, never updatedAt (also touched by unrelated metadata changes).
+        changes.push({ ...row, state: 'working' }, row)
+      }
+    }
+    changes.sort((a, b) => Number(a.state === 'done') - Number(b.state === 'done'))
+    for (const row of changes) {
+      const old = previous.get(row.paneKey)
+      const historical = row.state === 'done' && old?.workspaceId !== row.workspaceId
+      void handleAgentStatusChanged({ ...row, historical }, true)
+    }
+  }
+
+  async function fetchRichContextFn(input) {
+    const { panes, workspaceId } = input
+    const host = remote.owner(workspaceId)
+    if (host) return fetchRichAgentContext({ ...input, source: host.source })
+    if (isRemote(workspaceId)) return null
+    if (workspaceId || !panes.some(p => isRemote(p.workspaceId))) return localContext(input)
+    // Global batches can span runtimes. Never resolve a remote pane through local APIs.
+    const local = panes.filter(p => !isRemote(p.workspaceId))
+    const rich = local.length ? await localContext({ ...input, panes: local }) : null
+    return {
+      isAiSpawned: (!local.length || rich?.isAiSpawned === true) &&
+        panes.filter(p => isRemote(p.workspaceId)).every(isPaneKnownAi),
+      activeChildCount: rich?.activeChildCount ?? 0,
+      activeChildPaneKeys: rich?.activeChildPaneKeys ?? []
+    }
+  }
+
+  function localWorkspaces(rows) {
+    remoteCatalogIds.clear()
+    for (const ws of rows) {
+      if (ws.hostId?.startsWith('runtime:')) remoteCatalogIds.add(ws.id)
+    }
+    const local = rows.filter(ws => !ws.hostId?.startsWith('runtime:'))
+    for (const ws of local) remoteCatalogIds.delete(ws.id)
+    return local
+  }
+
+  function localLabel() {
+    return isZh() ? '本机' : 'Local'
+  }
+
+  function getSnapshot() {
+    const snapshot = tracker.getSnapshot(config, [...pendingTimers.keys()])
+    snapshot.hosts = [...remote.hosts.values()].map(({ name, online }) => ({ name, online }))
+    for (const ws of snapshot.workspaces) {
+      const host = remote.owner(ws.id)
+      ws.hostName = host?.name ?? localLabel()
+      ws.offline = Boolean(host && !host.online)
+    }
+    return snapshot
+  }
 
   async function detectMacOsLocaleIfNeeded() {
     if (hostLocaleExplicit || options.detectSystemLocale === false) {
@@ -239,6 +325,16 @@ export function createAllDoneNotifyController(orca, options = {}) {
   async function focusTarget(target) {
     if (!target || typeof target !== 'object') {
       return { focused: false }
+    }
+    if (isRemote(target.workspaceId) || target.environment || isRemote(target.terminalId) || isRemote(target.worktreeId)) {
+      const host = remote.owner(target.workspaceId)
+      if (!host?.online || !notifier.focusViaCli) return { focused: false }
+      const row = [...host.rows.values()].find(r => r.workspaceId === target.workspaceId &&
+        r.terminalId && r.terminalId === target.terminalId)
+      return notifier.focusViaCli({
+        environment: host.id, terminalId: row?.terminalHandle,
+        worktreeId: host.workspaces.get(target.workspaceId).worktreeId
+      })
     }
     await notifier.activateOrcaApp()
     const resolvedTerminalId = await resolveTerminalIdForFocus(target)
@@ -486,8 +582,9 @@ export function createAllDoneNotifyController(orca, options = {}) {
       try {
         const res = await orca.host.call('workspace.list', { includeStatus: true })
         if (res && Array.isArray(res.workspaces)) {
-          tracker.syncWorkspaceCatalog(res.workspaces)
-          busyWorkspaceIds = res.workspaces
+          const local = localWorkspaces(res.workspaces)
+          tracker.syncWorkspaceCatalog(local)
+          busyWorkspaceIds = local
             .filter(
               (ws) =>
                 ws &&
@@ -512,7 +609,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
         } else {
           const syncedIds = new Set()
           const context = await orca.host.call('workspace.readContext').catch(() => null)
-          if (context) {
+          if (context && !remoteCatalogIds.has(context.workspaceListId ?? context.workspaceId)) {
             tracker.setFocusedContext(context)
             const focusedId = context.workspaceListId ?? context.workspaceId ?? context.worktreeId
             const res = focusedId
@@ -546,6 +643,8 @@ export function createAllDoneNotifyController(orca, options = {}) {
 
   async function verifyHostIdle(targetKey) {
     const parsedTab = parseTabTargetKey(targetKey)
+    const id = parsedTab?.workspaceId ?? targetKey
+    if (isRemote(id)) return remote.poll(remote.owner(id))
     if (parsedTab) {
       if (orca.host?.has?.('agents.list')) {
         try {
@@ -568,8 +667,9 @@ export function createAllDoneNotifyController(orca, options = {}) {
         try {
           const res = await orca.host.call('workspace.list', { includeStatus: true })
           if (res && Array.isArray(res.workspaces)) {
-            tracker.syncWorkspaceCatalog(res.workspaces)
-            const busy = res.workspaces.some(
+            const local = localWorkspaces(res.workspaces)
+            tracker.syncWorkspaceCatalog(local)
+            const busy = local.some(
               (ws) => ws.status?.state === 'working' || ws.status?.state === 'permission'
             )
             return !busy
@@ -601,8 +701,9 @@ export function createAllDoneNotifyController(orca, options = {}) {
       try {
         const res = await orca.host.call('workspace.list', { includeStatus: true })
         if (res && Array.isArray(res.workspaces)) {
-          tracker.syncWorkspaceCatalog(res.workspaces)
-          const matched = res.workspaces.find((ws) => ws.id === targetKey)
+          const local = localWorkspaces(res.workspaces)
+          tracker.syncWorkspaceCatalog(local)
+          const matched = local.find((ws) => ws.id === targetKey)
           if (
             matched &&
             (matched.status?.state === 'working' || matched.status?.state === 'permission')
@@ -619,7 +720,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
   }
 
   async function pushUiState() {
-    const snapshot = tracker.getSnapshot(config, [...pendingTimers.keys()])
+    const snapshot = getSnapshot()
     if (orca.host?.has?.('statusBar.update')) {
       const pill = formatStatusBarPill(snapshot, isZh())
       await orca.host
@@ -654,9 +755,15 @@ export function createAllDoneNotifyController(orca, options = {}) {
     suppressed,
     suppressStatus = 'suppressed-focused'
   }) {
+    const host = remote.owner(workspaceId)
+    if (workspaceId && (host || remote.hosts.size)) {
+      title = '[' + (host?.name || localLabel()) + '] ' + title
+      if (workspaceName && !title.includes(workspaceName) && !body?.includes(workspaceName)) body = workspaceName + ' · ' + body
+    }
     const focusInfo =
       workspaceId || worktreeId || terminalId
         ? {
+            ...(host ? { environment: host.id } : {}),
             workspaceId: workspaceId ?? null,
             worktreeId: worktreeId ?? null,
             terminalId: terminalId ?? null,
@@ -745,7 +852,24 @@ export function createAllDoneNotifyController(orca, options = {}) {
     if (disposed) {
       return
     }
+    const id = parseTabTargetKey(targetKey)?.workspaceId ?? targetKey
+    if (isRemote(id) && !remote.owner(id)) {
+      clearHeldTarget(targetKey)
+      return
+    }
+    if (targetKey === '__global__' && remote.hosts.size) {
+      const verified = await remote.pollAll()
+      if (verified.includes(false)) {
+        holdTargetForChildren(targetKey)
+        return
+      }
+    }
     const idleVerified = await verifyHostIdle(targetKey)
+    if (disposed) return
+    if (!idleVerified && isRemote(id)) {
+      if (remote.owner(id)) holdTargetForChildren(targetKey)
+      return
+    }
     const peeked = tracker.peekAllDoneBatch(targetKey, config, {
       verifiedBusy: !idleVerified
     })
@@ -779,6 +903,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
       await pushUiState()
       return
     }
+    if (disposed) return
     clearHeldTarget(targetKey)
     const batch = tracker.consumeAllDoneBatch(targetKey, config, {
       isZh: isZh(),
@@ -813,12 +938,21 @@ export function createAllDoneNotifyController(orca, options = {}) {
     const primarySessionId =
       rich?.orcaSessionId ?? batch.panes?.find((pane) => pane.sessionId)?.sessionId ?? null
     const primaryPaneKey = rich?.paneKey ?? batch.panes?.[0]?.paneKey ?? null
+    const globalRemote = !batch.workspaceId && batch.panes.some(p => isRemote(p.workspaceId))
+    if (globalRemote) {
+      const labels = batch.panes.map(({ workspaceId }) => {
+        const host = remote.owner(workspaceId)
+        const ws = tracker.getWorkspace(workspaceId)
+        return '[' + (host?.name || localLabel()) + '] ' + (ws?.name || workspaceId)
+      })
+      content.body = [...new Set(labels)].join(' · ')
+    }
     await deliverNotification({
       kind: 'all-done',
       workspaceId: batch.workspaceId,
       worktreeId: rich?.worktreeId ?? null,
       workspaceName: batch.workspaceName,
-      terminalId: primaryTerminalId,
+      terminalId: globalRemote ? null : primaryTerminalId,
       sessionId: primarySessionId,
       paneKey: primaryPaneKey,
       paneTitle: rich?.title ?? batch.tabLabel ?? null,
@@ -861,6 +995,15 @@ export function createAllDoneNotifyController(orca, options = {}) {
     }
     const ws = effect.workspaceId ? tracker.getWorkspace(effect.workspaceId) : null
     const livePane = effect.paneKey ? ws?.panes?.get(effect.paneKey) ?? null : null
+    if (isRemote(effect.workspaceId)) {
+      const host = remote.owner(effect.workspaceId)
+      if (!livePane || !host) return
+      if (!(await remote.poll(host))) {
+        if (!disposed) deferredAttention.set(effect.paneKey, effect)
+        return
+      }
+      if (disposed || ws.panes.get(effect.paneKey) !== livePane) return
+    }
     // Drop transient blocked/waiting flickers if the pane already resumed working or finished.
     if (livePane && !ATTENTION_AGENT_STATES.has(livePane.state)) {
       await pushUiState()
@@ -950,11 +1093,14 @@ export function createAllDoneNotifyController(orca, options = {}) {
     return Promise.resolve()
   }
 
-  async function handleAgentStatusChanged(payload) {
+  async function handleAgentStatusChanged(payload, fromPoll = false) {
+    if (!fromPoll && (remoteCatalogIds.has(payload?.workspaceListId ?? payload?.workspaceId) ||
+        payload?.hostId?.startsWith('runtime:'))) return
     if (disposed) {
       return
     }
     const effect = tracker.observeAgentStatus(payload, config)
+    if (fromPoll && payload.historical) return
     const targetKey = effect.targetKey ?? effect.workspaceId
     if (effect.action === 'cancel-pending') {
       cancelPending(targetKey)
@@ -963,7 +1109,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
       if (payload?.state === 'working') {
         probePaneProvenanceIfNeeded(payload, effect.workspaceId)
       }
-      await pushUiState()
+      if (!fromPoll) await pushUiState()
       return
     }
     if (effect.action === 'notify-attention') {
@@ -972,7 +1118,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
       cancelPending('__global__')
       clearHeldTarget(targetKey)
       await scheduleAttention(effect)
-      await pushUiState()
+      if (!fromPoll) await pushUiState()
       return
     }
     if (payload?.state === 'done' && typeof payload.paneKey === 'string') {
@@ -986,22 +1132,23 @@ export function createAllDoneNotifyController(orca, options = {}) {
     }
     if (effect.action === 'schedule-all-done') {
       scheduleAllDone(targetKey)
-      await pushUiState()
+      if (!fromPoll) await pushUiState()
       return
     }
-    await pushUiState()
+    if (!fromPoll) await pushUiState()
   }
 
   async function handleWorkspaceChanged(payload) {
     if (disposed) {
       return
     }
-    tracker.setFocusedContext(payload?.context ?? null)
+    const context = payload?.context
+    tracker.setFocusedContext(remoteCatalogIds.has(context?.workspaceListId ?? context?.workspaceId) ? null : context ?? null)
     await pushUiState()
   }
 
   async function handleWorkspaceRemoved(payload) {
-    if (disposed) {
+    if (disposed || remoteCatalogIds.has(payload?.workspaceListId ?? payload?.workspaceId)) {
       return
     }
     const rawId = payload?.workspaceId ?? payload?.worktreeId ?? payload?.workspaceListId ?? null
@@ -1112,10 +1259,15 @@ export function createAllDoneNotifyController(orca, options = {}) {
   }
 
   function startReconcileLoop() {
+    void remote.discover()
+    if (remoteTimer !== null) clearIntervalFn(remoteTimer)
+    remoteTimer = setIntervalFn(() => void remote.pollAll(), 3000)
+    remoteTimer.unref?.()
     if (reconcileTimer !== null) {
       clearIntervalFn(reconcileTimer)
     }
     reconcileTimer = setIntervalFn(() => {
+      void remote.discover()
       void syncCatalogAndAgents()
         .then(() => {
           for (const heldKey of [...heldTargetChildren.keys()]) {
@@ -1146,6 +1298,9 @@ export function createAllDoneNotifyController(orca, options = {}) {
 
   function dispose() {
     disposed = true
+    remote.dispose()
+    deferredAttention.clear()
+    if (remoteTimer !== null) clearIntervalFn(remoteTimer)
     cancelAllPending()
     cancelAllPendingAttention()
     heldTargetChildren.clear()
@@ -1173,7 +1328,8 @@ export function createAllDoneNotifyController(orca, options = {}) {
     handleWorkspaceChanged,
     handleWorkspaceRemoved,
     handleSettingsChanged,
-    getSnapshot: () => tracker.getSnapshot(config, [...pendingTimers.keys()]),
+    getSnapshot,
+    remote,
     dispose
   }
 }

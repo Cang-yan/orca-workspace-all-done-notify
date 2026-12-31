@@ -352,6 +352,11 @@
         const workspaces = snapshot?.workspaces ?? []
         const history = snapshot?.history ?? []
 
+        const offline = lang === 'zh-CN' ? '已离线，显示上次状态' : 'Offline, last known state'
+        const hostHtml = (snapshot?.hosts || []).map(h =>
+          '<div class="history-meta">' + escapeHtml(h.name) + ' · ' +
+          (h.online === undefined ? '…' : h.online ? (lang === 'zh-CN' ? '在线' : 'Online') : offline) + '</div>'
+        ).join('')
         const wsHtml = workspaces.length
           ? workspaces
               .map((ws) => {
@@ -370,9 +375,9 @@
                   <div class="card-top">
                     <div class="ws-name">
                       <span class="dot dot-${escapeHtml(ws.aggregateState)}"></span>
-                      <span>${escapeHtml(ws.name)}</span>
+                      <span>${escapeHtml(ws.hostName + ' · ' + ws.name)}</span>
                     </div>
-                    <span class="badge">${escapeHtml(stateLabel)}</span>
+                    <span class="badge">${escapeHtml(ws.offline ? offline : stateLabel)}</span>
                   </div>
                   ${panesHtml ? `<div class="pane-list">${panesHtml}</div>` : ''}
                 </div>`
@@ -442,6 +447,7 @@
             </div>
           </div>
           <div class="section-title"><span>${escapeHtml(t.workspaces)}</span></div>
+          ${hostHtml}
           ${wsHtml}
           <div class="section-title">
             <span>${escapeHtml(t.history)}</span>
