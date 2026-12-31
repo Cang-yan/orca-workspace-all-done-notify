@@ -2,6 +2,7 @@ import { execFile as execFileCallback } from 'node:child_process'
 import { promisify } from 'node:util'
 import { compactWorkspace, notificationTitle } from './titles.mjs'
 import { createRemoteMonitor, isRemote } from './remote.mjs'
+import { desktopPane, revealOnMac } from './desktop-reveal.mjs'
 import { createDesktopNotifier } from './notifier.mjs'
 import { applyRichSummaryToNotification, fetchRichAgentContext } from './summary.mjs'
 import {
@@ -377,12 +378,40 @@ export function createAllDoneNotifyController(orca, options = {}) {
     }
   }
 
+  async function revealWsl(host, target, worktreeId) {
+    const failed = { focused: false, reason: worktreeId.startsWith('folder:') ? 'folder' : 'wsl' }
+    if (!await remote.poll(host)) return { focused: false, reason: 'offline' }
+    const rows = [...host.rows.values()].filter(r => r.workspaceId === target.workspaceId)
+    const selected = target.paneKey ? rows.find(r => r.paneKey === target.paneKey) :
+      target.terminalId ? rows.find(r => r.terminalId === target.terminalId) :
+      rows.filter(desktopPane).sort((a, b) => a.paneKey.localeCompare(b.paneKey))[0]
+    const pane = selected && desktopPane(selected)
+    if (!pane || (target.sessionId && target.sessionId !== selected.sessionId)) return failed
+    const current = () => {
+      const row = host.rows.get(selected.paneKey)
+      return !disposed && host.online && host.present && row?.workspaceId === target.workspaceId &&
+        row.sessionId === selected.sessionId && row.terminalId === selected.terminalId
+    }
+    try {
+      if (await revealOnMac({ environment: host.id, worktreeId, pane, current }, options.localDesktop)) {
+        return { focused: true, via: 'desktop-reveal' }
+      }
+    } catch (error) {
+      orca.log?.('[workspace-all-done-notify] desktop reveal unavailable: ' + (error?.code || 'unconfirmed'))
+    }
+    return failed
+  }
+
   async function navigate(target) {
     if (!target || typeof target !== 'object') return { focused: false }
     if (isRemote(target.workspaceId) || target.environment || isRemote(target.terminalId) || isRemote(target.worktreeId)) {
       const host = remote.owner(target.workspaceId)
       if (!host?.online) return { focused: false, reason: 'offline' }
       const worktreeId = host.workspaces.get(target.workspaceId).worktreeId
+      if (host.id.startsWith('relayed-wsl:')) {
+        if (target.environment && target.environment !== host.id) return { focused: false, reason: 'offline' }
+        return revealWsl(host, target, worktreeId)
+      }
       const rows = [...host.rows.values()].filter(r => r.workspaceId === target.workspaceId)
       const row = target.terminalId
         ? rows.find(r => r.terminalId === target.terminalId)
@@ -395,7 +424,6 @@ export function createAllDoneNotifyController(orca, options = {}) {
       }
       if (await openRemoteOnDesktop(host, worktreeId)) return { focused: true, via: 'workspace.open' }
       if (worktreeId.startsWith('folder:')) return { focused: false, reason: 'folder' }
-      if (host.id.startsWith('relayed-wsl:')) return { focused: false, reason: 'wsl' }
       if (!notifier.focusViaCli) return { focused: false }
       return notifier.focusViaCli({ environment: host.id, worktreeId })
     }
@@ -468,7 +496,16 @@ export function createAllDoneNotifyController(orca, options = {}) {
     options.notifier ??
     createDesktopNotifier({
       orca,
-      onFocus: focusTarget,
+      onFocus: async target => {
+        const result = await focusTarget(target)
+        if (!result.focused && target.environment?.startsWith('relayed-wsl:')) {
+          await orca.host.call('notifications.show', {
+            title: isZh() ? '未确认本机工作区跳转' : 'Could not confirm navigation on this Mac',
+            body: isZh() ? '请在 Orca 左侧栏选择对应的远程工作区。' : 'Select the remote workspace in the Orca sidebar.'
+          })
+        }
+        return result
+      },
       platform: options.platform,
       terminalNotifierPath: options.terminalNotifierPath,
       swiftcPath: options.swiftcPath,
@@ -889,6 +926,7 @@ export function createAllDoneNotifyController(orca, options = {}) {
         kind,
         through,
         unreadIds,
+        paneKey,
         workspaceId,
         workspaceName,
         terminalId,

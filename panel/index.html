@@ -383,7 +383,8 @@
           requested: ['Window request sent. Opening is unconfirmed.', '已向窗口发出请求，尚未确认。'],
           offline: ['Host offline or workspace unavailable.', '主机离线或工作区已不可用。'],
           folder: ['Open this folder or Bot from the Orca sidebar.', '请从 Orca 侧栏打开对应文件夹或 Bot。'],
-          wsl: ['No WSL desktop window. Open this workspace from the Orca sidebar.', '中转 WSL 没有桌面窗口，请从 Orca 侧栏打开工作区。'],
+          desktop: ['Orca confirmed navigation on this Mac.', 'Orca 已确认本机工作区跳转。'],
+          wsl: ['WSL navigation unconfirmed. Select the workspace in the Orca sidebar.', '未确认本机 WSL 工作区跳转，请从 Orca 左侧栏选择。'],
           failed: ['Could not open this target. Try the Orca sidebar.', '无法定位，请从 Orca 侧栏打开。'],
           read: ['Marked as read.', '已标为已读。']
         }
@@ -444,9 +445,12 @@
                   .map((p) => {
                     const pState = t.states[p.state] || p.state
                     const pName = p.title || p.agent || p.paneKey
+                    const pane = ws.id.startsWith('remote/') && p.paneKey
+                      ? ' data-pane="' + escapeHtml(p.paneKey) + '"' : ''
                     const terminal = p.terminalId
                       ? ` role="button" tabindex="0" data-terminal="${escapeHtml(p.terminalId)}"` : ''
-                    return `<div class="pane-row"${terminal}>
+                    const action = terminal || (pane ? ' role="button" tabindex="0"' : '')
+                    return `<div class="pane-row"${action}${pane}>
                       <span class="pane-title" title="${escapeHtml(pName)}">${escapeHtml(pName)}</span>
                       <span class="pane-state">${escapeHtml(pState)}</span>
                     </div>`
@@ -474,7 +478,7 @@
                 const statusLabel = t.statuses[item.status] || item.status
                 const canJump = Boolean(item.workspaceId || item.terminalId)
                 const attrs = canJump
-                  ? ` class="history-row clickable" data-through="${item.through || 0}" data-focus-ws="${escapeHtml(item.workspaceId || '')}" data-focus-term="${escapeHtml(item.terminalId || '')}"`
+                  ? ` class="history-row clickable" data-through="${item.through || 0}" data-focus-ws="${escapeHtml(item.workspaceId || '')}" data-pane="${escapeHtml(item.paneKey || '')}" data-focus-term="${escapeHtml(item.terminalId || '')}"`
                   : ' class="history-row"'
                 return `<div${attrs}>
                   ${item.unreadIds?.length ? readDot(item.through) : ''}
@@ -495,7 +499,7 @@
         const focusKey = el => {
           const row = el.closest('.card, .history-row')
           if (!row) return el.id
-          return JSON.stringify([el.className, row.dataset.focusWs, el.dataset.terminal,
+          return JSON.stringify([el.className, row.dataset.focusWs, el.dataset.terminal, el.dataset.pane,
             row.matches('.history-row') ? row.dataset.through || el.dataset.read : null])
         }
         const previous = document.activeElement && focusKey(document.activeElement)
@@ -593,7 +597,8 @@
             const workspaceId = el.dataset.focusWs || null
             const terminalId = event.target.closest('[data-terminal]')?.dataset.terminal || el.dataset.focusTerm || null
             if (workspaceId || terminalId) {
-              void callWorker('state.focus', { workspaceId, terminalId, through: Number(el.dataset.through) })
+              const paneKey = event.target.closest('[data-pane]')?.dataset.pane || null
+              void callWorker('state.focus', { workspaceId, terminalId, paneKey, through: Number(el.dataset.through) })
             }
           })
         })
@@ -605,9 +610,11 @@
           return
         }
         try {
-          const next = await window.orca.plugin.request(method, payload, { timeoutMs: 15000 })
+          // WSL checks the remote pane and the Mac inventory before requesting focus.
+          const timeoutMs = method === 'state.focus' ? 32000 : 15000
+          const next = await window.orca.plugin.request(method, payload, { timeoutMs })
           if (method === 'state.focus') {
-            if (next?.focused) feedback(next.via === 'paired-terminal' ? 'paired' :
+            if (next?.focused) feedback(next.via === 'desktop-reveal' ? 'desktop' : next.via === 'paired-terminal' ? 'paired' :
               next.via === 'workspace.open' ? 'local' : 'terminal')
             else if (next?.requested) feedback(next.remote ? 'remote' : 'requested')
             else feedback(next?.reason || 'failed')

@@ -32,6 +32,7 @@ function snapshot(host, list, ps) {
     const pane = key(host.id, paneKey)
     rows.set(pane, {
       state, workspaceId: id, worktreeId: id, paneKey: pane,
+      rawPaneKey: paneKey, rawSessionId: agent.orcaSessionId,
       stateStartedAt: detail?.stateStartedAt, mainAgent: detail?.mainAgent,
       children: detail?.children, autoReason: detail?.autoReason,
       tabGroupId: resolveTabGroupId(paneKey),

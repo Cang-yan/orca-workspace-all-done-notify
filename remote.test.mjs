@@ -8,13 +8,22 @@ const server = { kind: 'environment', id: 'server', name: 'Desktop' }
 const guest = { kind: 'wsl', id: 'relayed-wsl:server:wsl%3Aguest', name: 'Guest' }
 const workspace = 'repo::/demo'
 const agent = (state, paneKey = 'tab:one', extra = {}) => ({
-  state, paneKey, worktreeId: workspace, workspace: 'Demo', title: 'Build',
+  state, paneKey, worktreeId: workspace, workspace: 'Demo', title: 'Build', kind: 'terminal',
   terminalHandle: 'handle-' + paneKey, orcaSessionId: 'session-' + paneKey, ...extra
 })
 
 async function harness(t, settings = {}, hosts = [server, guest], focusResult = { focused: true }) {
   const rows = new Map(hosts.map(h => [h.id, [agent('done')]]))
   const calls = [], alerts = [], focus = [], localCalls = []
+  const reveals = []
+  const desktop = {
+    async call(method, input) {
+      if (method === 'session.tabs.listAll') return { result: { snapshots: [{ worktree: workspace }] } }
+      assert.equal(method, 'terminal.reveal')
+      reveals.push(input)
+      return { result: { reveal: { ...input, navigated: focusResult.focused } } }
+    }
+  }
   const api = {
     has: () => true,
     async call(name, args) {
@@ -30,6 +39,7 @@ async function harness(t, settings = {}, hosts = [server, guest], focusResult = 
     }
   }
   const c = createAllDoneNotifyController({ host: api }, {
+    localDesktop: () => desktop,
     attentionDebounceMs: 0,
     fetchRichAgentContext: async () => null,
     notifier: {
@@ -55,11 +65,11 @@ async function harness(t, settings = {}, hosts = [server, guest], focusResult = 
   await c.remote.discover()
   const poll = async () => { await c.remote.pollAll(); await tick() }
   await Promise.all([...c.remote.hosts.values()].map(h => h.pending)); await tick()
-  return { c, rows, calls, alerts, focus, localCalls, poll, api }
+  return { c, rows, calls, alerts, focus, localCalls, poll, api, reveals, desktop }
 }
 
 test('explicit environment discovery, no history replay or duplicate runtime events, safe focus', async t => {
-  const { c, rows, calls, alerts, focus, poll, localCalls } = await harness(t)
+  const { c, rows, calls, alerts, focus, poll, localCalls, reveals } = await harness(t)
   assert.deepEqual(calls[0], ['host', 'list', '--include-wsl', '--json'])
   assert.equal(calls.length, 5)
   assert.ok(calls.slice(1).every(args => args.includes('--environment')))
@@ -80,7 +90,8 @@ test('explicit environment discovery, no history replay or duplicate runtime eve
   const target = alerts[1].focusTarget
   assert.equal(buildCliFocusFallbackCommand(target, 'orca'), null)
   await c.focusTarget(target)
-  assert.deepEqual(focus, [{ environment: guest.id, terminalId: 'handle-tab:one', worktreeId: workspace, terminalOnly: true }])
+  assert.deepEqual(focus, [])
+  assert.deepEqual(reveals, [{ executionHostId: 'runtime:' + encodeURIComponent(guest.id), worktreeId: workspace, tabId: 'tab', leafId: 'one' }])
   rows.delete(guest.id); await poll()
   assert.equal((await c.focusTarget(target)).focused, false)
   assert.ok(!localCalls.some(([name]) => ['terminal.focus', 'terminal.read', 'workspace.open'].includes(name)))
@@ -272,12 +283,12 @@ test('WSL chat and Bot folders never reopen a session or fall back to a local na
 })
 
 test('only a unique catalog ID on the exact runtime can open a remote workspace here', async t => {
-  const { c, rows, poll, api } = await harness(t)
-  rows.set(guest.id, [agent('waiting', 'tab:one', { terminalHandle: null })])
+  const { c, rows, poll, api } = await harness(t, {}, [server], { focused: false })
+  rows.set(server.id, [agent('waiting', 'tab:one', { terminalHandle: null })])
   await poll()
-  const ws = wsFor(c, 'Guest')
+  const ws = wsFor(c, 'Desktop')
   const opened = []
-  const item = { hostId: 'runtime:' + encodeURIComponent(guest.id), projectId: 'repo', path: '/demo', id: 'mirror' }
+  const item = { hostId: 'runtime:' + encodeURIComponent(server.id), projectId: 'repo', path: '/demo', id: 'mirror' }
   const workspaces = [item, { ...item, hostId: 'local' }]
   api.call = async (name, args) => {
     if (name === 'workspace.list') return { workspaces }
@@ -288,7 +299,7 @@ test('only a unique catalog ID on the exact runtime can open a remote workspace 
   workspaces[1].id = 'local'
   assert.equal((await c.focusTarget({ workspaceId: ws.id })).focused, true)
   assert.deepEqual(opened, [{ workspaceId: 'mirror' }])
-  assert.equal(wsFor(c, 'Guest').unread, false)
+  assert.equal(wsFor(c, 'Desktop').unread, false)
 })
 
 test('CLI confirms nested focus only, rejects unavailable windows and WSL activation', async () => {
@@ -388,4 +399,79 @@ test('interleaved polls, reversed discovery, unread and reconnect keep hosts, ca
   assert.deepEqual(order(), initial)
   assert.equal(focus.length, 0)
   assert.ok(!localCalls.some(([method]) => ['workspace.open', 'terminal.focus'].includes(method)))
+})
+
+const chat = (id, state = 'waiting', worktreeId = workspace) => agent(state,
+  'structured-agent-session-' + id + ':leaf', {
+    worktreeId, orcaSessionId: id, terminalHandle: null, kind: 'chat'
+  })
+
+test('WSL card, pane, history and overlay resolve the exact existing Mac tab without switching servers', async t => {
+  const { c, rows, poll, reveals, alerts, focus, localCalls } = await harness(t)
+  rows.set(guest.id, [chat('a'), chat('b')])
+  rows.set(server.id, [chat('a')])
+  await poll()
+  const ws = wsFor(c, 'Guest')
+  assert.equal(reveals.length, 0)
+  const paneKey = ws.panes.find(p => p.paneKey.includes('session-b')).paneKey
+  const history = c.getSnapshot().history.find(h => h.paneKey === paneKey)
+  const overlay = alerts.find(a => a.focusTarget.paneKey === paneKey)
+  for (const target of [{ workspaceId: ws.id }, { workspaceId: ws.id, paneKey }, history, overlay.focusTarget]) {
+    assert.deepEqual(await c.focusTarget(target), { focused: true, via: 'desktop-reveal' })
+  }
+  assert.deepEqual(reveals.map(r => r.tabId), ['agent-session:a', 'agent-session:b', 'agent-session:b', 'agent-session:b'])
+  assert.ok(reveals.every(r => r.worktreeId === workspace && r.executionHostId === 'runtime:' + encodeURIComponent(guest.id)))
+  assert.equal(wsFor(c, 'Guest').unread, false)
+  assert.equal(wsFor(c, 'Desktop').unread, true)
+  assert.equal(focus.length, 0)
+  assert.ok(!localCalls.some(([method]) => method === 'workspace.open' || method === 'terminal.focus'))
+  rows.set(guest.id, [chat('a')])
+  assert.equal((await c.focusTarget(overlay.focusTarget)).focused, false)
+  assert.equal(reveals.length, 4)
+})
+
+test('WSL refuses ambiguous, missing or unconfirmed Mac targets and never recreates a Bot', async t => {
+  const { c, rows, poll, desktop, focus } = await harness(t, {}, [guest])
+  const worktree = 'folder:demo'
+  rows.set(guest.id, [chat('bot', 'waiting', worktree)])
+  await poll()
+  const target = { workspaceId: wsFor(c, 'Guest').id }
+  let snapshots = [{ worktree: workspace }], sent = 0, reply = { navigated: false }
+  desktop.call = async (method, input) => {
+    if (method === 'session.tabs.listAll') return { result: { snapshots } }
+    assert.equal(method, 'terminal.reveal')
+    assert.equal(input.worktreeId, worktree)
+    sent++
+    return { result: { reveal: { ...input, ...reply } } }
+  }
+  assert.equal((await c.focusTarget(target)).focused, false)
+  snapshots = [{ worktree }, { worktree }]
+  assert.equal((await c.focusTarget(target)).focused, false)
+  assert.equal(sent, 0)
+  snapshots.pop()
+  assert.equal((await c.focusTarget(target)).focused, false)
+  reply = { navigated: true, executionHostId: 'local' }
+  assert.equal((await c.focusTarget(target)).focused, false)
+  assert.equal(wsFor(c, 'Guest').unread, true)
+  reply = { navigated: true }
+  assert.equal((await c.focusTarget(target)).focused, true)
+  assert.equal(wsFor(c, 'Guest').unread, false)
+  assert.equal(focus.length, 0)
+})
+
+test('same project on different branches never resolves by display name or a stale pane', async t => {
+  const { c, rows, poll, desktop, reveals } = await harness(t, {}, [guest])
+  const branch = 'repo::/branches/preview'
+  const call = desktop.call
+  desktop.call = (method, input) => method === 'session.tabs.listAll'
+    ? { result: { snapshots: [{ worktree: workspace }, { worktree: branch }] } }
+    : call(method, input)
+  rows.set(guest.id, [chat('preview', 'working', branch)])
+  await poll()
+  const ws = wsFor(c, 'Guest')
+  assert.equal((await c.focusTarget({ workspaceId: ws.id })).focused, true)
+  assert.equal(reveals[0].worktreeId, branch)
+  rows.set(guest.id, [chat('preview', 'working', workspace)])
+  assert.equal((await c.focusTarget({ workspaceId: ws.id, paneKey: ws.panes[0].paneKey })).focused, false)
+  assert.equal(reveals.length, 1)
 })
