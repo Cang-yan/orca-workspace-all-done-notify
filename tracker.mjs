@@ -313,6 +313,7 @@ export function formatAttentionMessage({
 export function createWorkspaceCompletionTracker(options = {}) {
   const nowFn = options.now ?? (() => Date.now())
   const workspaces = new Map()
+  let nextWorkspaceOrder = 0
   const aliasToCanonical = new Map()
   const history = []
   let focusedWorkspaceIds = new Set()
@@ -343,6 +344,7 @@ export function createWorkspaceCompletionTracker(options = {}) {
       record = {
         id,
         rawIds: new Set([id]),
+        firstSeenOrder: nextWorkspaceOrder++,
         name: meta.name || id,
         branch: meta.branch ?? null,
         project: meta.project ?? null,
@@ -1044,7 +1046,9 @@ export function createWorkspaceCompletionTracker(options = {}) {
     workspaceList.sort(
       (a, b) =>
         (stateOrder[a.aggregateState] ?? 9) - (stateOrder[b.aggregateState] ?? 9) ||
-        b.lastUpdatedAt - a.lastUpdatedAt
+        // Polls touch lastUpdatedAt even without a state change. Keep the original
+        // record's position within its group, including after an ID is resolved.
+        workspaces.get(a.id).firstSeenOrder - workspaces.get(b.id).firstSeenOrder
     )
 
     return {

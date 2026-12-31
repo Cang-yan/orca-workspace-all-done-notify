@@ -107,18 +107,21 @@ export function createRemoteMonitor({ execute = run, onSnapshot, onChange }) {
       for (const host of hosts.values()) {
         if (!current.has(host.id)) host.present = host.online = false
       }
-      const names = new Map()
       for (const [id, h] of current) {
         const host = hosts.get(id) ?? { id, rows: new Map(), workspaces: new Map() }
         const reconnect = !host.present
         host.present = true
-        const name = h.name || id
+        host.baseName = h.name || id
+        hosts.set(id, host)
+        if (reconnect) void poll(host)
+      }
+      // Reserve duplicate labels in first-seen order, including offline hosts.
+      const names = new Map()
+      for (const host of hosts.values()) {
+        const name = host.baseName
         const ordinal = (names.get(name) ?? 0) + 1
         names.set(name, ordinal)
         host.name = ordinal === 1 ? name : name + ' (' + ordinal + ')'
-
-        hosts.set(id, host)
-        if (reconnect) void poll(host)
       }
       onChange()
     }).catch(() => {

@@ -353,3 +353,39 @@ test('local alerts require confirmed opening and test alerts add no unread dot',
   await c.sendTestNotification()
   assert.equal(wsFor(c, 'Local').unread, false)
 })
+
+test('interleaved polls, reversed discovery, unread and reconnect keep hosts, cards and panes stable', async t => {
+  const hosts = [server, { ...guest, name: server.name }]
+  const { c, rows, poll, focus, localCalls } = await harness(t, {}, hosts)
+  const order = () => {
+    const { workspaces, hosts } = c.getSnapshot()
+    return [hosts.map(h => h.name), workspaces.map(w => [w.id, w.hostName, w.panes.map(p => p.paneKey)])]
+  }
+  const panes = [agent('working'), agent('working', 'tab:two')]
+  for (const h of hosts) rows.set(h.id, panes)
+  await poll()
+  const initial = order()
+  for (let i = 0; i < 8; i++) {
+    hosts.reverse()
+    await c.remote.discover()
+    for (const h of hosts) {
+      rows.set(h.id, panes.map(p => ({ ...p, updatedAt: i, lastAssistantMessage: 'message ' + i })).reverse())
+      await c.remote.poll(c.remote.hosts.get(h.id))
+      assert.deepEqual(order(), initial)
+    }
+  }
+  rows.delete(guest.id)
+  await poll()
+  assert.deepEqual(order(), initial)
+  rows.set(guest.id, [agent('waiting'), panes[1]])
+  await poll()
+  rows.set(guest.id, panes)
+  await poll()
+  const unread = c.getSnapshot().workspaces.find(w => w.unread)
+  assert.ok(unread)
+  assert.deepEqual(order(), initial)
+  await c.markRead({ workspaceId: unread.id })
+  assert.deepEqual(order(), initial)
+  assert.equal(focus.length, 0)
+  assert.ok(!localCalls.some(([method]) => ['workspace.open', 'terminal.focus'].includes(method)))
+})

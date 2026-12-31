@@ -14,7 +14,7 @@ import {
   cleanSummaryText,
   fetchRichAgentContext
 } from './summary.mjs'
-import { normalizeConfig } from './tracker.mjs'
+import { createWorkspaceCompletionTracker, normalizeConfig } from './tracker.mjs'
 
 function createFakeOrca(options = {}) {
   const settings = {
@@ -2180,4 +2180,25 @@ test('probes CLI-launched automated PTY while working so completion stays suppre
   assert.match(harness.notifications[0].title, /My Manual Chat/)
 
   controller.dispose()
+})
+
+test('workspace order follows state then first observation across activity and canonical ID changes', () => {
+  let clock = 0
+  const tracker = createWorkspaceCompletionTracker({ now: () => ++clock })
+  const config = normalizeConfig({})
+  const send = (workspaceId, state = 'working', extra = {}) => tracker.observeAgentStatus({
+    workspaceId, paneKey: 'tab:' + workspaceId, state, ...extra
+  }, config)
+  const ids = () => tracker.getSnapshot(config).workspaces.map(w => w.id)
+  send('z'); send('a'); send('m')
+  assert.deepEqual(ids(), ['z', 'a', 'm'])
+  for (let i = 0; i < 12; i++) {
+    send(['m', 'a', 'z'][i % 3], 'working', { title: 'message ' + i })
+    assert.deepEqual(ids(), ['z', 'a', 'm'])
+  }
+  send('z', 'working', { workspaceListId: 'canonical' })
+  send('m', 'blocked')
+  assert.deepEqual(ids(), ['m', 'canonical', 'a'])
+  send('m'); send('new')
+  assert.deepEqual(ids(), ['canonical', 'a', 'm', 'new'])
 })

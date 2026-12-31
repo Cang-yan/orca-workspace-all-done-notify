@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "workspace-all-done-notify",
   "name": "Workspace All-Done Notify",
-  "version": "1.7.2",
+  "version": "1.7.3",
   "description": "Track local, paired and relayed WSL agents on macOS. Batch completions per tab, workspace or globally, with input and approval alerts.",
   "author": {
     "name": "apple-ouyang",
