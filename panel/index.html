@@ -10,6 +10,7 @@
         --warn: #fbbf24;
         --bad: #f87171;
         --accent-dot: #60a5fa;
+        --unread-dot: #ff5252;
       }
       @media (prefers-color-scheme: light) {
         :root {
@@ -17,6 +18,7 @@
           --warn: #d97706;
           --bad: #dc2626;
           --accent-dot: #2563eb;
+          --unread-dot: #dc2626;
         }
       }
       * {
@@ -249,7 +251,7 @@
         width: 10px;
         height: 10px;
         border-radius: 50%;
-        background: var(--accent-dot);
+        background: var(--unread-dot);
         box-shadow: 0 0 0 2px var(--orca-background, Canvas);
       }
       .read-dot:hover::before { transform: scale(1.2); }
